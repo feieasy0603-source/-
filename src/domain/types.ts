@@ -1,0 +1,116 @@
+export type ViewMode = 'admin' | 'customer'
+export type PlanKind = 'subdomain' | 'root'
+export type BillingCycle = 'monthly' | 'yearly'
+export type OrderSource = 'customer' | 'admin' | 'renewal'
+export type OrderStatus = 'pending' | 'review' | 'active' | 'cancelled'
+export type SubscriptionStatus = 'active' | 'expiring' | 'expired'
+export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'CAA'
+
+export interface Plan {
+  id: PlanKind
+  name: string
+  description: string
+  monthlyPrice: number
+  yearlyPrice: number
+  recordLimit: number
+}
+
+export interface Customer {
+  id: string
+  name: string
+  company: string
+  email: string
+  phone: string
+  status: 'active' | 'paused'
+  createdAt: string
+}
+
+export interface DomainAsset {
+  id: string
+  remoteId: string
+  name: string
+  status: 'available' | 'assigned' | 'syncing' | 'error'
+  customerId?: string
+  subscriptionId?: string
+  recordCount: number
+  syncedAt: string
+}
+
+export interface Order {
+  id: string
+  number: string
+  customerId: string
+  domainId: string
+  plan: PlanKind
+  cycle: BillingCycle
+  amount: number
+  source: OrderSource
+  status: OrderStatus
+  createdAt: string
+  paymentProof?: string
+  renewalOf?: string
+}
+
+export interface Subscription {
+  id: string
+  orderId: string
+  customerId: string
+  domainId: string
+  plan: PlanKind
+  cycle: BillingCycle
+  status: SubscriptionStatus
+  startedAt: string
+  expiresAt: string
+  autoRenew: boolean
+}
+
+export interface DnsRecordInput {
+  type: DnsRecordType | string
+  host: string
+  value: string
+  ttl: number
+  priority?: number
+}
+
+export interface DnsRecord extends DnsRecordInput {
+  id: string
+  domainId: string
+  type: DnsRecordType
+  remoteId: string
+  enabled: boolean
+  updatedAt: string
+  source: 'platform' | 'aliyun'
+}
+
+export interface Activity {
+  id: string
+  type: 'payment' | 'sync' | 'dns' | 'order' | 'customer'
+  title: string
+  detail: string
+  createdAt: string
+}
+
+export interface PlatformState {
+  plans: Plan[]
+  customers: Customer[]
+  domains: DomainAsset[]
+  orders: Order[]
+  subscriptions: Subscription[]
+  records: DnsRecord[]
+  activities: Activity[]
+  lastSyncAt: string
+}
+
+export type SyncedDomain = Pick<DomainAsset, 'remoteId' | 'name'>
+
+export type PlatformAction =
+  | { type: 'sync-domains'; domains: SyncedDomain[] }
+  | { type: 'create-order'; order: Order }
+  | { type: 'submit-proof'; orderId: string; proof: string }
+  | { type: 'confirm-payment'; orderId: string }
+  | { type: 'toggle-renewal'; subscriptionId: string }
+  | { type: 'save-record'; record: DnsRecord }
+  | { type: 'delete-record'; recordId: string }
+  | { type: 'update-plan'; plan: PlanKind; monthlyPrice: number; yearlyPrice: number }
+  | { type: 'reset'; state: PlatformState }
+
