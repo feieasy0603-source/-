@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextExpiry, priceFor, validateDnsRecord } from './rules'
+import { nextExpiry, priceFor, serviceNameFor, validateDnsRecord } from './rules'
 
 describe('commercial DNS rules', () => {
   it('prices both plans for month and year', () => {
@@ -32,5 +32,10 @@ describe('commercial DNS rules', () => {
       value: '请输入有效的 IPv4 地址',
       ttl: '请选择有效的 TTL',
     })
+  })
+
+  it('builds distinct root and subdomain service names', () => {
+    expect(serviceNameFor('root', '', 'example.cn')).toBe('example.cn')
+    expect(serviceNameFor('subdomain', 'docs', 'example.cn')).toBe('docs.example.cn')
   })
 })

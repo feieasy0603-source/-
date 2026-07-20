@@ -1,6 +1,7 @@
 import { Check, CircleCheck, Globe2, Server, ShieldCheck, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { BillingCycle, Order, PlanKind, PlatformState } from '../../domain/types'
+import { serviceNameFor } from '../../domain/rules'
 import { Button, Field, Modal } from '../../components/Ui'
 
 export function Marketplace({ state, customerId, onCreate }: { state: PlatformState; customerId: string; onCreate: (order: Order) => void }) {
@@ -12,7 +13,7 @@ export function Marketplace({ state, customerId, onCreate }: { state: PlatformSt
   const domain = state.domains.find(item => item.id === domainId)
   const plan = state.plans.find(item => item.id === selectedPlan)
   const price = plan ? (cycle === 'monthly' ? plan.monthlyPrice : plan.yearlyPrice) : 0
-  const serviceName = selectedPlan === 'subdomain' ? `${prefix.trim() || 'yourname'}.${domain?.name ?? ''}` : domain?.name ?? ''
+  const serviceName = selectedPlan ? serviceNameFor(selectedPlan, prefix.trim() || 'yourname', domain?.name ?? '') : ''
 
   function checkout() {
     if (!selectedPlan || !domainId || (selectedPlan === 'subdomain' && !/^[a-z0-9-]{2,30}$/i.test(prefix.trim()))) return
@@ -40,4 +41,3 @@ export function Marketplace({ state, customerId, onCreate }: { state: PlatformSt
     </Modal>}
   </>
 }
-
