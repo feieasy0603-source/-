@@ -57,14 +57,14 @@ export function reduceState(state: PlatformState, action: PlatformAction): Platf
     const existing = state.subscriptions.find(item => item.domainId === order.domainId)
     const start = existing?.expiresAt ?? today()
     const subscription: Subscription = existing
-      ? { ...existing, orderId: order.id, cycle: order.cycle, expiresAt: nextExpiry(start, order.cycle), status: 'active' }
-      : { id: `sub-${Date.now()}`, orderId: order.id, customerId: order.customerId, domainId: order.domainId, plan: order.plan, cycle: order.cycle, status: 'active', startedAt: today(), expiresAt: nextExpiry(today(), order.cycle), autoRenew: true }
+      ? { ...existing, orderId: order.id, serviceName: order.serviceName, cycle: order.cycle, expiresAt: nextExpiry(start, order.cycle), status: 'active' }
+      : { id: `sub-${Date.now()}`, orderId: order.id, customerId: order.customerId, domainId: order.domainId, serviceName: order.serviceName, plan: order.plan, cycle: order.cycle, status: 'active', startedAt: today(), expiresAt: nextExpiry(today(), order.cycle), autoRenew: true }
     const subscriptions = existing ? state.subscriptions.map(item => item.id === existing.id ? subscription : item) : [subscription, ...state.subscriptions]
     return {
       ...state,
       orders: state.orders.map(item => item.id === order.id ? { ...item, status: 'active' } : item),
       subscriptions,
-      domains: state.domains.map(domain => domain.id === order.domainId ? { ...domain, status: 'assigned', customerId: order.customerId, subscriptionId: subscription.id } : domain),
+      domains: state.domains.map(domain => domain.id === order.domainId && order.plan === 'root' ? { ...domain, status: 'assigned', customerId: order.customerId, subscriptionId: subscription.id } : domain),
       activities: [activity('payment', '线下收款已确认', `${order.number} · ¥${order.amount}`), ...state.activities],
     }
   }

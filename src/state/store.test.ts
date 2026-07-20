@@ -25,6 +25,14 @@ describe('platform state transitions', () => {
     expect(next.subscriptions.some(subscription => subscription.orderId === 'ord-pending-1')).toBe(false)
   })
 
+  it('activates a subdomain service without reserving the whole parent zone', () => {
+    const state = createDemoState()
+    const withProof = reduceState(state, { type: 'submit-proof', orderId: 'ord-pending-1', proof: '银行转账尾号 8206' })
+    const next = reduceState(withProof, { type: 'confirm-payment', orderId: 'ord-pending-1' })
+    expect(next.subscriptions.find(item => item.orderId === 'ord-pending-1')?.serviceName).toBe('docs.tealops.cn')
+    expect(next.domains.find(item => item.id === 'domain-5')?.status).toBe('available')
+  })
+
   it('falls back to demo state when persisted JSON is corrupt', () => {
     const storage = { getItem: () => '{broken', setItem: () => undefined }
     expect(loadState(storage).domains.length).toBeGreaterThan(0)

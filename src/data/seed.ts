@@ -24,19 +24,19 @@ export function createDemoState(): PlatformState {
       { id: 'domain-8', remoteId: 'ali-8', name: 'cloudnote.cn', status: 'error', recordCount: 2, syncedAt: '2026-07-19 23:18' },
     ],
     orders: [
-      { id: 'ord-review-1', number: 'DNS20260720018', customerId: 'customer-3', domainId: 'domain-3', plan: 'root', cycle: 'yearly', amount: 279, source: 'customer', status: 'review', createdAt: '2026-07-20 10:28', paymentProof: '招商银行转账尾号 6631' },
-      { id: 'ord-pending-1', number: 'DNS20260720017', customerId: 'customer-1', domainId: 'domain-5', plan: 'subdomain', cycle: 'monthly', amount: 6, source: 'customer', status: 'pending', createdAt: '2026-07-20 09:55' },
-      { id: 'ord-review-2', number: 'DNS20260719016', customerId: 'customer-4', domainId: 'domain-7', plan: 'root', cycle: 'monthly', amount: 29, source: 'admin', status: 'review', createdAt: '2026-07-19 17:36', paymentProof: '对公转账 202607191704' },
-      { id: 'ord-active-1', number: 'DNS20260714011', customerId: 'customer-1', domainId: 'domain-1', plan: 'root', cycle: 'yearly', amount: 299, source: 'customer', status: 'active', createdAt: '2026-07-14 11:20', paymentProof: '支付宝转账 20260714' },
-      { id: 'ord-active-2', number: 'DNS20260628092', customerId: 'customer-2', domainId: 'domain-2', plan: 'subdomain', cycle: 'yearly', amount: 60, source: 'admin', status: 'active', createdAt: '2026-06-28 15:02', paymentProof: '线下现金收款' },
-      { id: 'ord-active-3', number: 'DNS20260519061', customerId: 'customer-3', domainId: 'domain-4', plan: 'root', cycle: 'monthly', amount: 29, source: 'customer', status: 'active', createdAt: '2026-05-19 08:45', paymentProof: '微信转账 0519' },
-      { id: 'ord-active-4', number: 'DNS20260203012', customerId: 'customer-4', domainId: 'domain-6', plan: 'root', cycle: 'yearly', amount: 289, source: 'admin', status: 'active', createdAt: '2026-02-03 14:30', paymentProof: '对公转账 20260203' },
+      { id: 'ord-review-1', number: 'DNS20260720018', customerId: 'customer-3', domainId: 'domain-3', serviceName: 'orbitbox.cn', plan: 'root', cycle: 'yearly', amount: 279, source: 'customer', status: 'review', createdAt: '2026-07-20 10:28', paymentProof: '招商银行转账尾号 6631' },
+      { id: 'ord-pending-1', number: 'DNS20260720017', customerId: 'customer-1', domainId: 'domain-5', serviceName: 'docs.tealops.cn', plan: 'subdomain', cycle: 'monthly', amount: 6, source: 'customer', status: 'pending', createdAt: '2026-07-20 09:55' },
+      { id: 'ord-review-2', number: 'DNS20260719016', customerId: 'customer-4', domainId: 'domain-7', serviceName: 'framehub.cn', plan: 'root', cycle: 'monthly', amount: 29, source: 'admin', status: 'review', createdAt: '2026-07-19 17:36', paymentProof: '对公转账 202607191704' },
+      { id: 'ord-active-1', number: 'DNS20260714011', customerId: 'customer-1', domainId: 'domain-1', serviceName: 'nimbus.cn', plan: 'root', cycle: 'yearly', amount: 299, source: 'customer', status: 'active', createdAt: '2026-07-14 11:20', paymentProof: '支付宝转账 20260714' },
+      { id: 'ord-active-2', number: 'DNS20260628092', customerId: 'customer-2', domainId: 'domain-2', serviceName: 'docs.mintdesk.cn', plan: 'subdomain', cycle: 'yearly', amount: 60, source: 'admin', status: 'active', createdAt: '2026-06-28 15:02', paymentProof: '线下现金收款' },
+      { id: 'ord-active-3', number: 'DNS20260519061', customerId: 'customer-3', domainId: 'domain-4', serviceName: 'inkbyte.cn', plan: 'root', cycle: 'monthly', amount: 29, source: 'customer', status: 'active', createdAt: '2026-05-19 08:45', paymentProof: '微信转账 0519' },
+      { id: 'ord-active-4', number: 'DNS20260203012', customerId: 'customer-4', domainId: 'domain-6', serviceName: 'northdns.cn', plan: 'root', cycle: 'yearly', amount: 289, source: 'admin', status: 'active', createdAt: '2026-02-03 14:30', paymentProof: '对公转账 20260203' },
     ],
     subscriptions: [
-      { id: 'sub-1', orderId: 'ord-active-1', customerId: 'customer-1', domainId: 'domain-1', plan: 'root', cycle: 'yearly', status: 'active', startedAt: '2026-07-14', expiresAt: '2027-07-14', autoRenew: true },
-      { id: 'sub-2', orderId: 'ord-active-2', customerId: 'customer-2', domainId: 'domain-2', plan: 'subdomain', cycle: 'yearly', status: 'active', startedAt: '2026-06-28', expiresAt: '2027-06-28', autoRenew: true },
-      { id: 'sub-3', orderId: 'ord-active-3', customerId: 'customer-3', domainId: 'domain-4', plan: 'root', cycle: 'monthly', status: 'expiring', startedAt: '2026-06-19', expiresAt: '2026-07-19', autoRenew: true },
-      { id: 'sub-4', orderId: 'ord-active-4', customerId: 'customer-4', domainId: 'domain-6', plan: 'root', cycle: 'yearly', status: 'active', startedAt: '2026-02-03', expiresAt: '2027-02-03', autoRenew: false },
+      { id: 'sub-1', orderId: 'ord-active-1', customerId: 'customer-1', domainId: 'domain-1', serviceName: 'nimbus.cn', plan: 'root', cycle: 'yearly', status: 'active', startedAt: '2026-07-14', expiresAt: '2027-07-14', autoRenew: true },
+      { id: 'sub-2', orderId: 'ord-active-2', customerId: 'customer-2', domainId: 'domain-2', serviceName: 'docs.mintdesk.cn', plan: 'subdomain', cycle: 'yearly', status: 'active', startedAt: '2026-06-28', expiresAt: '2027-06-28', autoRenew: true },
+      { id: 'sub-3', orderId: 'ord-active-3', customerId: 'customer-3', domainId: 'domain-4', serviceName: 'inkbyte.cn', plan: 'root', cycle: 'monthly', status: 'expiring', startedAt: '2026-06-19', expiresAt: '2026-07-19', autoRenew: true },
+      { id: 'sub-4', orderId: 'ord-active-4', customerId: 'customer-4', domainId: 'domain-6', serviceName: 'northdns.cn', plan: 'root', cycle: 'yearly', status: 'active', startedAt: '2026-02-03', expiresAt: '2027-02-03', autoRenew: false },
     ],
     records: [
       { id: 'rec-1', domainId: 'domain-1', remoteId: 'rr-1001', type: 'A', host: '@', value: '47.98.120.16', ttl: 600, enabled: true, updatedAt: '2026-07-20 08:31', source: 'platform' },
@@ -59,4 +59,3 @@ export function createDemoState(): PlatformState {
     lastSyncAt: '2026-07-20 09:42',
   }
 }
-

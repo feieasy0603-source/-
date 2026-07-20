@@ -41,6 +41,7 @@ export interface Order {
   number: string
   customerId: string
   domainId: string
+  serviceName: string
   plan: PlanKind
   cycle: BillingCycle
   amount: number
@@ -56,6 +57,7 @@ export interface Subscription {
   orderId: string
   customerId: string
   domainId: string
+  serviceName: string
   plan: PlanKind
   cycle: BillingCycle
   status: SubscriptionStatus
@@ -113,4 +115,3 @@ export type PlatformAction =
   | { type: 'delete-record'; recordId: string }
   | { type: 'update-plan'; plan: PlanKind; monthlyPrice: number; yearlyPrice: number }
   | { type: 'reset'; state: PlatformState }
-
