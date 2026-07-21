@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BarChart3, CircleDollarSign, CloudCog, ContactRound, Globe2, LayoutDashboard, ReceiptText, RotateCcw, ServerCog, ShoppingBag, WalletCards } from 'lucide-react'
 import { AppShell, type NavItem } from './components/AppShell'
+import { LoginScreen } from './components/LoginScreen'
 import { Button, Toast } from './components/Ui'
 import { createDemoState } from './data/seed'
 import type { DnsRecord, Order, PlatformState, PlanKind, ViewMode } from './domain/types'
@@ -15,6 +16,7 @@ import { MyDns } from './pages/customer/MyDns'
 import { MyOrders } from './pages/customer/MyOrders'
 import { syncAliyunDomains } from './services/aliyun'
 import { loadState, reduceState, saveState } from './state/store'
+import { api, ApiError } from './api/client'
 
 const customerId = 'customer-1'
 
@@ -48,6 +50,8 @@ const pageMeta: Record<string, { title: string; subtitle: string }> = {
 
 export function App({ initialState, initialView = 'admin' }: { initialState?: PlatformState; initialView?: ViewMode }) {
   const [state, setState] = useState<PlatformState>(() => initialState ?? loadState())
+  const [authStatus, setAuthStatus] = useState<'checking' | 'offline' | 'unauthenticated' | 'authenticated'>(initialState ? 'offline' : 'checking')
+  const [loginError, setLoginError] = useState('')
   const [view, setView] = useState<ViewMode>(initialView)
   const [adminPage, setAdminPage] = useState('dashboard')
   const [customerPage, setCustomerPage] = useState('marketplace')
@@ -58,12 +62,38 @@ export function App({ initialState, initialView = 'admin' }: { initialState?: Pl
   const activePage = view === 'admin' ? adminPage : customerPage
   const meta = pageMeta[activePage]
 
-  useEffect(() => { if (!initialState) saveState(state) }, [state, initialState])
+  useEffect(() => {
+    if (initialState) return
+    let active = true
+    api.getSession().then(() => api.getBootstrap()).then(remoteState => { if (active) { setState(remoteState); setAuthStatus('authenticated') } }).catch(error => {
+      if (!active) return
+      if (error instanceof ApiError && error.status === 401) setAuthStatus('unauthenticated')
+      else setAuthStatus('offline')
+    })
+    return () => { active = false }
+  }, [initialState])
+  useEffect(() => { if (!initialState && authStatus === 'offline') saveState(state) }, [state, initialState, authStatus])
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 3200); return () => window.clearTimeout(timer) }, [toast])
 
-  function dispatch(action: Parameters<typeof reduceState>[1], message?: string) {
-    setState(current => reduceState(current, action))
-    if (message) setToast(message)
+  async function dispatch(action: Parameters<typeof reduceState>[1], message?: string) {
+    if (authStatus !== 'authenticated') {
+      setState(current => reduceState(current, action))
+      if (message) setToast(message)
+      return
+    }
+    try {
+      let next: PlatformState
+      if (action.type === 'create-order') next = await api.createOrder(action.order)
+      else if (action.type === 'submit-proof') next = await api.submitProof(action.orderId, action.proof)
+      else if (action.type === 'confirm-payment') next = await api.confirmPayment(action.orderId)
+      else if (action.type === 'toggle-renewal') next = await api.toggleRenewal(action.subscriptionId)
+      else if (action.type === 'save-record') next = await api.saveRecord(action.record)
+      else if (action.type === 'delete-record') { const record = state.records.find(item => item.id === action.recordId); next = record ? await api.deleteRecord(record.domainId, record.id) : state }
+      else if (action.type === 'update-plan') next = await api.updatePlan(action.plan, action.monthlyPrice, action.yearlyPrice)
+      else next = state
+      setState(next)
+      if (message) setToast(message)
+    } catch (error) { setToast(error instanceof Error ? error.message : '操作失败，请重试') }
   }
 
   function switchView(next: ViewMode) {
@@ -76,9 +106,20 @@ export function App({ initialState, initialView = 'admin' }: { initialState?: Pl
   async function sync() {
     setSyncing(true)
     try {
-      const domains = await syncAliyunDomains()
-      dispatch({ type: 'sync-domains', domains }, '阿里云域名池同步完成')
-    } finally { setSyncing(false) }
+      if (authStatus === 'authenticated') setState(await api.syncDomains())
+      else { const domains = await syncAliyunDomains(); await dispatch({ type: 'sync-domains', domains }) }
+      setToast('阿里云域名池同步完成')
+    } catch (error) { setToast(error instanceof Error ? error.message : '同步失败，请重试') } finally { setSyncing(false) }
+  }
+
+  async function login(email: string, password: string) {
+    setLoginError('')
+    try { await api.login(email, password); setState(await api.getBootstrap()); setAuthStatus('authenticated') }
+    catch (error) { setLoginError(error instanceof Error ? error.message : '登录失败，请重试') }
+  }
+
+  async function logout() {
+    try { await api.logout() } finally { setAuthStatus('unauthenticated'); setState(createDemoState()); setView('admin'); setAdminPage('dashboard') }
   }
 
   function openAdminDns(domainId: string) { setSelectedDomainId(domainId); setAdminPage('dns') }
@@ -97,14 +138,16 @@ export function App({ initialState, initialView = 'admin' }: { initialState?: Pl
       : customerPage === 'customer-dns' ? <AdminDns state={state} initialDomainId={selectedDomainId} allowedDomainIds={customerDomainIds} onSave={record => dispatch({ type: 'save-record', record }, '解析记录已保存')} onDelete={id => dispatch({ type: 'delete-record', recordId: id }, '解析记录已删除')} />
         : <MyOrders state={state} customerId={customerId} onSubmitProof={(orderId, proof) => dispatch({ type: 'submit-proof', orderId, proof }, '付款信息已提交，等待管理员确认')} />
 
-  const actions = view === 'admin' && adminPage === 'dashboard' ? <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={() => dispatch({ type: 'reset', state: createDemoState() }, '演示数据已恢复')}>恢复演示数据</Button>
+  const actions = view === 'admin' && adminPage === 'dashboard' && authStatus === 'offline' ? <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={() => dispatch({ type: 'reset', state: createDemoState() }, '演示数据已恢复')}>恢复演示数据</Button>
     : view === 'customer' && customerPage === 'customer-dns' ? <Button onClick={() => setCustomerPage('my-dns')}>返回我的解析</Button> : undefined
 
+  if (authStatus === 'checking') return <LoginScreen checking onLogin={login} />
+  if (authStatus === 'unauthenticated') return <LoginScreen error={loginError} onLogin={login} />
+
   return <>
-    <AppShell view={view} onViewChange={switchView} items={view === 'admin' ? adminItems : customerItems} activePage={activePage} onPageChange={view === 'admin' ? setAdminPage : setCustomerPage} title={meta.title} subtitle={meta.subtitle} actions={actions} mobileOpen={mobileOpen} onMobileOpenChange={setMobileOpen}>
+    <AppShell view={view} onViewChange={switchView} items={view === 'admin' ? adminItems : customerItems} activePage={activePage} onPageChange={view === 'admin' ? setAdminPage : setCustomerPage} title={meta.title} subtitle={meta.subtitle} actions={actions} mobileOpen={mobileOpen} onMobileOpenChange={setMobileOpen} onLogout={authStatus === 'authenticated' ? logout : undefined}>
       {view === 'admin' ? adminContent : customerContent}
     </AppShell>
     {toast && <Toast message={toast} onClose={() => setToast('')} />}
   </>
 }
-

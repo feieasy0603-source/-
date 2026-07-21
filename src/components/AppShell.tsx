@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ChevronDown, Menu, ServerCog, X } from 'lucide-react'
+import { ChevronDown, LogOut, Menu, ServerCog, X } from 'lucide-react'
 import type { ViewMode } from '../domain/types'
 
 export interface NavItem {
@@ -8,7 +8,7 @@ export interface NavItem {
   icon: ReactNode
 }
 
-export function AppShell({ view, onViewChange, items, activePage, onPageChange, title, subtitle, actions, children, mobileOpen, onMobileOpenChange }: {
+export function AppShell({ view, onViewChange, items, activePage, onPageChange, title, subtitle, actions, children, mobileOpen, onMobileOpenChange, onLogout }: {
   view: ViewMode
   onViewChange: (view: ViewMode) => void
   items: NavItem[]
@@ -20,6 +20,7 @@ export function AppShell({ view, onViewChange, items, activePage, onPageChange, 
   children: ReactNode
   mobileOpen: boolean
   onMobileOpenChange: (open: boolean) => void
+  onLogout?: () => void
 }) {
   const nav = (
     <>
@@ -40,7 +41,8 @@ export function AppShell({ view, onViewChange, items, activePage, onPageChange, 
       <header className="topbar">
         <button className="icon-button mobile-menu" onClick={() => onMobileOpenChange(true)} aria-label="打开导航"><Menu size={19} /></button>
         <div className="view-switch" aria-label="切换使用视角"><button className={view === 'admin' ? 'is-active' : ''} onClick={() => onViewChange('admin')}>管理端</button><button className={view === 'customer' ? 'is-active' : ''} onClick={() => onViewChange('customer')}>客户端</button></div>
-        <span className="topbar__hint">演示环境 · 数据保存在当前浏览器</span>
+        <span className="topbar__hint">{onLogout ? '内部部署 · MySQL 数据库' : '演示环境 · 数据保存在当前浏览器'}</span>
+        {onLogout && <button className="icon-button" onClick={onLogout} aria-label="退出登录" title="退出登录"><LogOut size={17} /></button>}
       </header>
       <div className="page-heading"><div><h1>{title}</h1><p>{subtitle}</p></div>{actions && <div className="page-heading__actions">{actions}</div>}</div>
       <div className="page-content">{children}</div>
