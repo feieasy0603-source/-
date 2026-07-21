@@ -20,6 +20,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
     getBootstrap: () => request<PlatformState>('/api/bootstrap'),
     syncDomains: () => request<PlatformState>('/api/domains/sync', { method: 'POST' }),
+    addManualDomains: (domains: string[]) => request<PlatformState>('/api/domains/manual', { method: 'POST', body: JSON.stringify({ domains }) }),
     createOrder: (order: Order) => request<PlatformState>('/api/orders', { method: 'POST', body: JSON.stringify(order) }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
     confirmPayment: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/payment-confirm`, { method: 'POST' }),

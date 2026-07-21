@@ -13,6 +13,7 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
   router.get('/dashboard', async (_request, response, next) => { try { const state = await loadPlatformState(requireDb()); response.json({ pendingPayments: state.orders.filter(order => order.status === 'review').length, activeSubscriptions: state.subscriptions.filter(item => item.status === 'active').length, expiringSubscriptions: state.subscriptions.filter(item => item.status !== 'active').length, confirmedRevenue: state.orders.filter(order => order.status === 'active').reduce((sum, order) => sum + order.amount, 0) }) } catch (error) { next(error) } })
   router.get('/customers', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).customers) } catch (error) { next(error) } })
   router.get('/domains', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).domains) } catch (error) { next(error) } })
+  router.get('/domain-sources', async (_request, response, next) => { try { const [rows] = await requireDb().query('SELECT public_id AS id, provider, name, status, last_sync_at AS lastSyncAt, last_error AS lastError FROM domain_sources ORDER BY id'); response.json(rows) } catch (error) { next(error) } })
   router.get('/plans', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).plans) } catch (error) { next(error) } })
   router.patch('/plans/:kind', async (request, response, next) => { try { const database = requireDb(); const monthly = Number(request.body?.monthlyPrice); const yearly = Number(request.body?.yearlyPrice); if (!['root', 'subdomain'].includes(request.params.kind) || monthly < 0 || yearly < 0) throw new ApiError(400, 'INVALID_INPUT', '套餐或价格无效'); await database.query('UPDATE plans SET monthly_price = ?, yearly_price = ? WHERE kind = ?', [monthly, yearly, request.params.kind]); response.json(await loadPlatformState(database)) } catch (error) { next(error) } })
 
@@ -31,6 +32,25 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
         await connection.commit()
       } catch (error) { await connection.rollback(); throw error } finally { connection.release() }
       response.json(await loadPlatformState(database))
+    } catch (error) { next(error) }
+  })
+
+  router.post('/domains/manual', async (request, response, next) => {
+    try {
+      const database = requireDb()
+      const values = Array.isArray(request.body?.domains) ? request.body.domains.map((value: unknown) => String(value).trim().toLowerCase()).filter(Boolean) : []
+      const names = [...new Set<string>(values)]
+      if (!names.length || names.length > 100 || names.some(name => !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(name))) throw new ApiError(400, 'INVALID_DOMAINS', '请输入有效域名，每次最多 100 个')
+      const connection = await database.getConnection()
+      try {
+        await connection.beginTransaction()
+        await connection.query("INSERT INTO domain_sources (public_id, provider, name, config_summary, status, last_sync_at) VALUES ('source-manual', 'manual', '手动添加', JSON_OBJECT('managed','platform'), 'connected', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE last_sync_at=UTC_TIMESTAMP(6)")
+        const [sources] = await connection.query<(RowDataPacket & { id: number })[]>('SELECT id FROM domain_sources WHERE public_id = ? LIMIT 1', ['source-manual'])
+        for (const name of names) await connection.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, synced_at) VALUES (?, ?, ?, ?, 'available', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE name=VALUES(name), synced_at=UTC_TIMESTAMP(6)", [`domain-${randomUUID()}`, sources[0].id, `manual:${name}`, name])
+        await connection.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['sync', '手动域名已添加', `添加 ${names.length} 个域名`])
+        await connection.commit()
+      } catch (error) { await connection.rollback(); throw error } finally { connection.release() }
+      response.status(201).json(await loadPlatformState(database))
     } catch (error) { next(error) }
   })
 

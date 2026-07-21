@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto'
 function scrypt(password: string, salt: Buffer, length: number, options: { N: number; r: number; p: number }): Promise<Buffer> {
   return new Promise((resolve, reject) => nodeScrypt(password, salt, length, options, (error, derived) => error ? reject(error) : resolve(derived as Buffer)))
 }
@@ -6,6 +6,19 @@ const keyLength = 64
 const cost = 16384
 const blockSize = 8
 const parallelization = 1
+
+export class LoginAttemptLimiter {
+  private readonly attempts = new Map<string, { count: number; resetAt: number }>()
+  constructor(private readonly maxAttempts = 10, private readonly windowMs = 15 * 60_000) {}
+  allow(key: string, now = Date.now()): boolean {
+    const current = this.attempts.get(key)
+    if (!current || current.resetAt <= now) { this.attempts.set(key, { count: 1, resetAt: now + this.windowMs }); return true }
+    if (current.count >= this.maxAttempts) return false
+    current.count += 1
+    return true
+  }
+  clear(key: string): void { this.attempts.delete(key) }
+}
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16)
@@ -30,6 +43,6 @@ export function createSessionToken(): string {
   return randomBytes(32).toString('hex')
 }
 
-export function hashSessionToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
+export function hashSessionToken(token: string, secret = 'development-session-secret'): string {
+  return createHmac('sha256', secret).update(token).digest('hex')
 }

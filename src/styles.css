@@ -182,6 +182,7 @@ td code { padding: 2px 5px; border-radius: 4px; color: oklch(0.31 0.03 172); bac
 .provider-banner__meta { display: flex; flex-direction: column; padding-right: 12px; }
 .provider-banner__meta span { color: oklch(0.46 0.025 166); font-size: 10px; }
 .provider-banner__meta strong { font-size: 12px; }
+.provider-banner__actions { display: flex; align-items: center; gap: 8px; }
 
 .dns-workspace { overflow: hidden; }
 .dns-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 15px; border-bottom: 1px solid var(--border); }
@@ -387,7 +388,8 @@ td small { display: block; margin-top: 3px; color: var(--muted); }
   .toolbar-actions { justify-content: space-between; }
   .filter-tabs { overflow-x: auto; }
   .provider-banner { grid-template-columns: auto 1fr; }
-  .provider-banner > .button { grid-column: 1 / -1; width: 100%; }
+  .provider-banner__actions { grid-column: 1 / -1; width: 100%; }
+  .provider-banner__actions .button { flex: 1; }
   .table-scroll { overflow: visible; }
   table, thead, tbody, tr, th, td { display: block; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

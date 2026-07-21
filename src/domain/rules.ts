@@ -18,6 +18,12 @@ export function serviceNameFor(plan: PlanKind, prefix: string, domain: string): 
   return plan === 'root' ? domain : `${prefix.trim()}.${domain}`
 }
 
+export function parseDomainList(input: string): { domains: string[]; invalid: string[] } {
+  const values = [...new Set(input.split(/[\s,，]+/).map(value => value.trim().toLowerCase()).filter(Boolean))]
+  const valid = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
+  return { domains: values.filter(value => valid.test(value)), invalid: values.filter(value => !valid.test(value)) }
+}
+
 function isIpv4(value: string): boolean {
   const parts = value.split('.')
   return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)

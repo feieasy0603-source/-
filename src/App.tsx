@@ -112,6 +112,14 @@ export function App({ initialState, initialView = 'admin' }: { initialState?: Pl
     } catch (error) { setToast(error instanceof Error ? error.message : '同步失败，请重试') } finally { setSyncing(false) }
   }
 
+  async function addManualDomains(domains: string[]) {
+    try {
+      if (authStatus === 'authenticated') setState(await api.addManualDomains(domains))
+      else await dispatch({ type: 'sync-domains', domains: domains.map(name => ({ remoteId: `manual:${name}`, name })) })
+      setToast(`已添加 ${domains.length} 个域名`)
+    } catch (error) { setToast(error instanceof Error ? error.message : '添加域名失败') }
+  }
+
   async function login(email: string, password: string) {
     setLoginError('')
     try { await api.login(email, password); setState(await api.getBootstrap()); setAuthStatus('authenticated') }
@@ -127,7 +135,7 @@ export function App({ initialState, initialView = 'admin' }: { initialState?: Pl
   const customerDomainIds = useMemo(() => state.subscriptions.filter(item => item.customerId === customerId).map(item => item.domainId), [state.subscriptions])
 
   const adminContent = adminPage === 'dashboard' ? <AdminDashboard state={state} onNavigate={setAdminPage} />
-    : adminPage === 'domains' ? <AdminDomains state={state} syncing={syncing} onSync={sync} onOpenDns={openAdminDns} />
+    : adminPage === 'domains' ? <AdminDomains state={state} syncing={syncing} onSync={sync} onAddManual={addManualDomains} onOpenDns={openAdminDns} />
       : adminPage === 'orders' ? <AdminOrders state={state} onConfirm={id => dispatch({ type: 'confirm-payment', orderId: id }, '收款已确认，解析服务已生效')} onCreate={(order: Order) => dispatch({ type: 'create-order', order }, '代客订单已创建')} />
         : adminPage === 'customers' ? <AdminCustomers state={state} />
           : adminPage === 'dns' ? <AdminDns state={state} initialDomainId={selectedDomainId} onSave={(record: DnsRecord) => dispatch({ type: 'save-record', record }, '解析记录已保存')} onDelete={id => dispatch({ type: 'delete-record', recordId: id }, '解析记录已删除')} />

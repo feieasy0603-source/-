@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.js'
+import { createSessionToken, hashPassword, hashSessionToken, LoginAttemptLimiter, verifyPassword } from './auth.js'
 
 describe('server authentication primitives', () => {
   it('verifies a scrypt password and rejects a different password', async () => {
@@ -13,5 +13,13 @@ describe('server authentication primitives', () => {
     expect(token).toHaveLength(64)
     expect(hashSessionToken(token)).not.toBe(token)
     expect(hashSessionToken(token)).toBe(hashSessionToken(token))
+  })
+
+  it('limits repeated login attempts within a window', () => {
+    const limiter = new LoginAttemptLimiter(2, 60_000)
+    expect(limiter.allow('127.0.0.1', 1000)).toBe(true)
+    expect(limiter.allow('127.0.0.1', 1001)).toBe(true)
+    expect(limiter.allow('127.0.0.1', 1002)).toBe(false)
+    expect(limiter.allow('127.0.0.1', 61_001)).toBe(true)
   })
 })

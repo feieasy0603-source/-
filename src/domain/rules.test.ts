@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextExpiry, priceFor, serviceNameFor, validateDnsRecord } from './rules'
+import { nextExpiry, parseDomainList, priceFor, serviceNameFor, validateDnsRecord } from './rules'
 
 describe('commercial DNS rules', () => {
   it('prices both plans for month and year', () => {
@@ -37,5 +37,12 @@ describe('commercial DNS rules', () => {
   it('builds distinct root and subdomain service names', () => {
     expect(serviceNameFor('root', '', 'example.cn')).toBe('example.cn')
     expect(serviceNameFor('subdomain', 'docs', 'example.cn')).toBe('docs.example.cn')
+  })
+
+  it('parses a deduplicated manual domain list and reports invalid values', () => {
+    expect(parseDomainList('Example.cn\napi.example.com, example.cn\ninvalid')).toEqual({
+      domains: ['example.cn', 'api.example.com'],
+      invalid: ['invalid'],
+    })
   })
 })
