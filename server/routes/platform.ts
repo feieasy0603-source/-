@@ -76,7 +76,7 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
-      const [orders] = await connection.query<(RowDataPacket & { id: number; number: string; customer_id: number; domain_id: number; service_name: string; plan_kind: 'root' | 'subdomain'; cycle: 'monthly' | 'yearly'; amount: string })[]>('SELECT id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount FROM orders WHERE public_id = ? AND status = ? FOR UPDATE', [request.params.id, 'review'])
+      const [orders] = await connection.query<(RowDataPacket & { id: number; number: string; customer_id: number; domain_id: number; namespace_id: number | null; service_name: string; plan_kind: 'root' | 'subdomain'; cycle: 'monthly' | 'yearly'; amount: string })[]>('SELECT id, number, customer_id, domain_id, namespace_id, service_name, plan_kind, cycle, amount FROM orders WHERE public_id = ? AND status = ? FOR UPDATE', [request.params.id, 'review'])
       const order = orders[0]
       if (!order) throw new ApiError(409, 'ORDER_NOT_REVIEWABLE', '订单不是待确认状态')
       const [existing] = await connection.query<(RowDataPacket & { id: number })[]>('SELECT id FROM subscriptions WHERE service_name = ? LIMIT 1', [order.service_name])
@@ -89,8 +89,9 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
         const [result] = await connection.query<ResultSetHeader>(`INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL ${interval}), TRUE)`, [`subscription-${randomUUID()}`, order.id, order.customer_id, order.domain_id, order.service_name, order.plan_kind, order.cycle])
         subscriptionId = result.insertId
       }
-      await connection.query("UPDATE orders SET status='active' WHERE id=?", [order.id])
+      await connection.query("UPDATE orders SET status='active', payment_status='paid' WHERE id=?", [order.id])
       if (order.plan_kind === 'root') await connection.query("UPDATE domains SET status='assigned', customer_id=?, subscription_id=? WHERE id=?", [order.customer_id, subscriptionId, order.domain_id])
+      if (order.namespace_id) await connection.query("UPDATE domain_namespaces SET status='active', subscription_id=?, reserved_until=NULL WHERE id=? AND customer_id=?", [subscriptionId, order.namespace_id, order.customer_id])
       await connection.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['payment', '线下收款已确认', `${order.number} · ¥${Number(order.amount)}`])
       await connection.commit()
       response.json(await loadPlatformState(database))

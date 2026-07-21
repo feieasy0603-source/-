@@ -8,6 +8,8 @@ import { ApiError } from './errors.js'
 import { customerRoutes } from './routes/customer.js'
 import { dnsRoutes } from './routes/dns.js'
 import { platformRoutes } from './routes/platform.js'
+import { portalDomainRoutes } from './routes/portal-domains.js'
+import { adminGrantRoutes, portalGrantRoutes } from './routes/grants.js'
 
 export interface AppOptions {
   db: Pool | null
@@ -26,7 +28,10 @@ export function createApp(options: AppOptions): Express {
   app.get('/api/portal/me', requireUser(options.db, config.sessionSecret), (request: Request & { userId?: number; customerId?: number }, response: Response) => response.json({ user: { id: request.userId, customerId: request.customerId } }))
   app.get('/api/me', requireAdmin(options.db, config.sessionSecret), (request: Request & { adminId?: number }, response: Response) => response.json({ user: { id: request.adminId } }))
   const provider = new AliyunDnsProvider(config.aliyunAccessKeyId, config.aliyunAccessKeySecret)
+  app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, provider))
+  app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db, provider))
+  app.use('/api', requireAdmin(options.db, config.sessionSecret), adminGrantRoutes(options.db))
   app.use('/api/my', requireAdmin(options.db, config.sessionSecret), customerRoutes(options.db))
   app.use('/api/domains', requireAdmin(options.db, config.sessionSecret), dnsRoutes(options.db, provider))
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
