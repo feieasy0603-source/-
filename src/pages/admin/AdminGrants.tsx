@@ -1,0 +1,10 @@
+import { Check, Pause, Search, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import type { RootGrant } from '../../domain/types'
+import { Badge, Button, EmptyState } from '../../components/Ui'
+
+export function AdminGrants({ grants, onAction }: { grants: RootGrant[]; onAction: (id: string, action: 'approve' | 'reject' | 'suspend' | 'revoke') => Promise<void> }) {
+  const [query, setQuery] = useState('')
+  const rows = useMemo(() => grants.filter(item => `${item.domainName}${item.customerName ?? ''}${item.contact}`.toLowerCase().includes(query.toLowerCase())), [grants, query])
+  return <section className="panel table-panel"><div className="table-toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索域名、客户或联系人" aria-label="搜索授权申请" /></div><span className="toolbar-note">同一主域名仅允许一个有效授权</span></div>{rows.length ? <div className="table-scroll"><table><thead><tr><th>主域名</th><th>客户</th><th>用途</th><th>联系人</th><th>状态</th><th>提交时间</th><th>操作</th></tr></thead><tbody>{rows.map(grant => <tr key={grant.id}><td data-label="主域名"><strong>{grant.domainName}</strong></td><td data-label="客户">{grant.customerName ?? grant.customerId}</td><td data-label="用途"><span className="record-value">{grant.useCase}</span></td><td data-label="联系人">{grant.contact}</td><td data-label="状态"><Badge value={grant.status} /></td><td data-label="提交时间">{String(grant.createdAt ?? '')}</td><td data-label="操作"><div className="row-actions">{grant.status === 'requested' && <><Button variant="primary" icon={<Check size={15} />} onClick={() => onAction(grant.id, 'approve')}>批准</Button><Button icon={<X size={15} />} onClick={() => onAction(grant.id, 'reject')}>拒绝</Button></>}{grant.status === 'active' && <Button icon={<Pause size={15} />} onClick={() => onAction(grant.id, 'suspend')}>暂停</Button>}{['active', 'suspended'].includes(grant.status) && <Button variant="danger" onClick={() => onAction(grant.id, 'revoke')}>回收</Button>}</div></td></tr>)}</tbody></table></div> : <EmptyState title="没有授权申请" description="客户提交主域名用途与联系人后会显示在这里。" />}</section>
+}

@@ -42,4 +42,13 @@ describe('API boundary', () => {
     expect((await request(app).get('/api/portal/me').set('Cookie', 'chengyu_session=admin-token')).status).toBe(401)
     expect((await request(app).get('/api/me').set('Cookie', 'chengyu_portal_session=portal-token')).status).toBe(401)
   })
+
+  it('lets a customer update auto-renewal only through the portal session', async () => {
+    const queries: string[] = []
+    const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool
+    const response = await request(createApp({ db, config: { port: 4173, mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } }))
+      .patch('/api/portal/domains/namespaces/namespace-1/renewal').set('Cookie', 'chengyu_portal_session=portal-token').send({ enabled: false })
+    expect(response.status).toBe(200)
+    expect(queries.some(sql => sql.startsWith('UPDATE subscriptions'))).toBe(true)
+  })
 })

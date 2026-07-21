@@ -14,10 +14,11 @@ const badgeLabels: Record<string, string> = {
   active: '已生效', pending: '待付款', review: '待确认', cancelled: '已取消',
   available: '可分配', assigned: '已分配', syncing: '同步中', error: '同步异常',
   expiring: '即将到期', expired: '已到期', paused: '已暂停', customer: '客户自助', admin: '后台代客', renewal: '自动续费',
+  requested: '待审批', rejected: '已拒绝', suspended: '已暂停', revoked: '已回收', reserved: '已锁定', released: '已释放',
 }
 
 export function Badge({ value, children }: { value: string; children?: ReactNode }) {
-  const tone = ['active', 'assigned'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled'].includes(value) ? 'danger' : 'neutral'
+  const tone = ['active', 'assigned'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'reserved'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked'].includes(value) ? 'danger' : 'neutral'
   return <span className={`badge badge--${tone}`}>{children ?? badgeLabels[value] ?? value}</span>
 }
 
@@ -51,4 +52,3 @@ export function Toast({ message, onClose }: { message: string; onClose: () => vo
 export function Field({ label, error, children, hint }: { label: string; error?: string; children: ReactNode; hint?: string }) {
   return <label className="field"><span className="field__label">{label}</span>{children}{error ? <span className="field__error">{error}</span> : hint ? <span className="field__hint">{hint}</span> : null}</label>
 }
-

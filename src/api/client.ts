@@ -1,4 +1,4 @@
-import type { DnsRecord, Order, PlatformState, PlanKind } from '../domain/types'
+import type { BillingCycle, DnsRecord, DnsRecordInput, Order, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
 
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly fields?: Record<string, string>) { super(message) }
@@ -28,6 +28,32 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     saveRecord: (record: DnsRecord) => request<PlatformState>(record.remoteId.startsWith('mock-') ? `/api/domains/${encodeURIComponent(record.domainId)}/records` : `/api/domains/${encodeURIComponent(record.domainId)}/records/${encodeURIComponent(record.id)}`, { method: record.remoteId.startsWith('mock-') ? 'POST' : 'PATCH', body: JSON.stringify(record) }),
     deleteRecord: async (domainId: string, recordId: string) => { await request<void>(`/api/domains/${encodeURIComponent(domainId)}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE' }); return request<PlatformState>('/api/bootstrap') },
     updatePlan: (plan: PlanKind, monthlyPrice: number, yearlyPrice: number) => request<PlatformState>(`/api/plans/${plan}`, { method: 'PATCH', body: JSON.stringify({ monthlyPrice, yearlyPrice }) }),
+    getRootGrants: () => request<RootGrant[]>('/api/root-grants'),
+    updateRootGrant: (id: string, action: 'approve' | 'reject' | 'suspend' | 'revoke') => request<{ id: string; status: string }>(`/api/root-grants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ action }) }),
+    portalSession: () => request<{ user: { id: number; customerId: number } }>('/api/portal/me'),
+    portalRegister: (email: string, password: string) => request<{ user: { id: string; email: string }; message: string }>('/api/portal/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
+    portalVerifyEmail: (email: string, code: string) => request('/api/portal/auth/verify-email', { method: 'POST', body: JSON.stringify({ email, code }) }),
+    portalLogin: (email: string, password: string) => request<{ user: { id: string; email: string } }>('/api/portal/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+    portalLogout: () => request<void>('/api/portal/auth/logout', { method: 'POST' }),
+    portalForgotPassword: (email: string) => request('/api/portal/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+    portalResetPassword: (email: string, code: string, password: string) => request('/api/portal/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, code, password }) }),
+    portalDomains: () => request<PortalDomain[]>('/api/portal/domains'),
+    portalAvailability: (domainId: string, prefix: string) => request<{ available: boolean; prefix: string; fqdn: string }>(`/api/portal/domains/${encodeURIComponent(domainId)}/availability?prefix=${encodeURIComponent(prefix)}`),
+    portalCreateOrder: (domainId: string, prefix: string, cycle: BillingCycle, paymentMethod: 'alipay' | 'offline') => request<{ order: PortalOrder & { namespaceId: string; expiresInSeconds: number } }>('/api/portal/domains/orders', { method: 'POST', body: JSON.stringify({ domainId, prefix, cycle, paymentMethod }) }),
+    portalOrders: () => request<PortalOrder[]>('/api/portal/domains/orders/mine'),
+    portalSubmitOfflineProof: (orderId: string, proof: string) => request(`/api/portal/domains/orders/${encodeURIComponent(orderId)}/offline-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
+    portalNamespaces: () => request<PortalNamespace[]>('/api/portal/domains/namespaces/mine'),
+    portalNamespaceRecords: (namespaceId: string) => request<{ namespace: { id: string; fqdn: string }; records: PortalRecord[] }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records`),
+    portalCreateRecord: (namespaceId: string, record: DnsRecordInput) => request<{ record: PortalRecord }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records`, { method: 'POST', body: JSON.stringify(record) }),
+    portalUpdateRecord: (namespaceId: string, recordId: string, record: DnsRecordInput) => request<{ record: PortalRecord }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records/${encodeURIComponent(recordId)}`, { method: 'PATCH', body: JSON.stringify(record) }),
+    portalDeleteRecord: (namespaceId: string, recordId: string) => request<void>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
+    portalSetRenewal: (namespaceId: string, enabled: boolean) => request<{ autoRenew: boolean }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/renewal`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+    portalGrants: () => request<RootGrant[]>('/api/portal/root-grants'),
+    portalRequestGrant: (domainId: string, useCase: string, contact: string) => request<{ grant: RootGrant }>('/api/portal/root-grants', { method: 'POST', body: JSON.stringify({ domainId, useCase, contact }) }),
+    portalGrantRecords: (grantId: string) => request<{ domain: { name: string }; records: PortalRecord[] }>(`/api/portal/root-grants/${encodeURIComponent(grantId)}/records`),
+    portalCreateGrantRecord: (grantId: string, record: DnsRecordInput) => request<{ record: PortalRecord }>(`/api/portal/root-grants/${encodeURIComponent(grantId)}/records`, { method: 'POST', body: JSON.stringify(record) }),
+    portalUpdateGrantRecord: (grantId: string, recordId: string, record: DnsRecordInput) => request<{ record: PortalRecord }>(`/api/portal/root-grants/${encodeURIComponent(grantId)}/records/${encodeURIComponent(recordId)}`, { method: 'PATCH', body: JSON.stringify(record) }),
+    portalDeleteGrantRecord: (grantId: string, recordId: string) => request<void>(`/api/portal/root-grants/${encodeURIComponent(grantId)}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
   }
 }
 
