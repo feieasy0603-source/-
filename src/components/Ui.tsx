@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { AlertTriangle, Check, LoaderCircle, X } from 'lucide-react'
 
 export function Button({ variant = 'secondary', loading, icon, children, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; loading?: boolean; icon?: ReactNode }) {
@@ -23,17 +23,35 @@ export function Badge({ value, children }: { value: string; children?: ReactNode
 }
 
 export function Modal({ title, description, children, onClose, footer, size = 'medium' }: { title: string; description?: string; children: ReactNode; onClose: () => void; footer?: ReactNode; size?: 'small' | 'medium' | 'large' }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  useEffect(() => {
+    const dialog = dialogRef.current
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (dialog && !dialog.open) dialog.showModal()
+    return () => {
+      if (dialog?.open) dialog.close()
+      returnFocusRef.current?.focus()
+    }
+  }, [])
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={event => event.target === event.currentTarget && onClose()}>
-      <section className={`modal modal--${size}`} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <dialog ref={dialogRef} className="modal-backdrop" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} onCancel={event => { event.preventDefault(); onClose() }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose() } }} onPointerDown={event => {
+      if (event.target !== event.currentTarget) return
+      const content = event.currentTarget.firstElementChild as HTMLElement | null
+      const bounds = content?.getBoundingClientRect()
+      if (!bounds || event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose()
+    }}>
+      <section className={`modal modal--${size}`}>
         <header className="modal__header">
-          <div><h2 id="modal-title">{title}</h2>{description && <p>{description}</p>}</div>
+          <div><h2 id={titleId}>{title}</h2>{description && <p id={descriptionId}>{description}</p>}</div>
           <button className="icon-button" onClick={onClose} aria-label="关闭对话框" title="关闭"><X size={18} /></button>
         </header>
         <div className="modal__body">{children}</div>
         {footer && <footer className="modal__footer">{footer}</footer>}
       </section>
-    </div>
+    </dialog>
   )
 }
 
