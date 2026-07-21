@@ -7,7 +7,7 @@ import type { DnsProvider, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
 type PortalRequest = Request & { userId?: number; customerId?: number }
-interface DomainRow extends RowDataPacket { id: number; public_id: string; remote_id: string; name: string }
+interface DomainRow extends RowDataPacket { id: number; public_id: string; remote_id: string; name: string; status: string }
 interface NamespaceRow extends RowDataPacket { id: number; public_id: string; domain_id: number; customer_id: number; normalized_prefix: string; fqdn: string; status: string; reserved_until: Date | null; remote_id: string; domain_name: string }
 interface RecordRow extends RowDataPacket { id: number; public_id: string; remote_id: string; domain_id: number; remote_domain_id: string; domain_name: string; normalized_prefix: string }
 interface PortalDomainRow extends RowDataPacket { id: string; name: string; status: string; monthlyPrice: string; yearlyPrice: string; rootMonthlyPrice: string; rootYearlyPrice: string }
@@ -21,12 +21,14 @@ export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
 
-  router.get('/', async (_request, response, next) => { try { const [rows] = await requireDb().query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status, sub.monthly_price AS monthlyPrice, sub.yearly_price AS yearlyPrice, root.monthly_price AS rootMonthlyPrice, root.yearly_price AS rootYearlyPrice FROM domains d JOIN plans sub ON sub.kind='subdomain' JOIN plans root ON root.kind='root' WHERE d.status<>'error' ORDER BY d.name"); response.json(rows.map(row => ({ ...row, monthlyPrice: Number(row.monthlyPrice), yearlyPrice: Number(row.yearlyPrice), rootMonthlyPrice: Number(row.rootMonthlyPrice), rootYearlyPrice: Number(row.rootYearlyPrice) }))) } catch (error) { next(error) } })
+  router.get('/', async (_request, response, next) => { try { const [rows] = await requireDb().query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status, sub.monthly_price AS monthlyPrice, sub.yearly_price AS yearlyPrice, root.monthly_price AS rootMonthlyPrice, root.yearly_price AS rootYearlyPrice FROM domains d JOIN plans sub ON sub.kind='subdomain' JOIN plans root ON root.kind='root' WHERE d.status='available' AND NOT EXISTS (SELECT 1 FROM root_domain_grants g WHERE g.domain_id=d.id AND g.status IN ('requested','approved','active','suspended')) ORDER BY d.name"); response.json(rows.map(row => ({ ...row, monthlyPrice: Number(row.monthlyPrice), yearlyPrice: Number(row.yearlyPrice), rootMonthlyPrice: Number(row.rootMonthlyPrice), rootYearlyPrice: Number(row.rootYearlyPrice) }))) } catch (error) { next(error) } })
   router.get('/:domainId/availability', async (request: PortalRequest, response, next) => {
     try {
       const database = requireDb(); const normalized = prefix(request.query.prefix)
-      const [domains] = await database.query<DomainRow[]>('SELECT id, public_id, remote_id, name FROM domains WHERE public_id=? AND status<>\'error\' LIMIT 1', [request.params.domainId])
+      const [domains] = await database.query<DomainRow[]>('SELECT id, public_id, remote_id, name, status FROM domains WHERE public_id=? LIMIT 1', [request.params.domainId])
       if (!domains[0]) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
+      const [grants] = await database.query<RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=? AND status IN ('requested','approved','active','suspended') LIMIT 1", [domains[0].id])
+      if (domains[0].status !== 'available' || grants[0]) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')
       const [rows] = await database.query<(RowDataPacket & { status: string; reserved_until: Date | null })[]>('SELECT status, reserved_until FROM domain_namespaces WHERE domain_id=? AND normalized_prefix=? LIMIT 1', [domains[0].id, normalized])
       const item = rows[0]; const available = !item || item.status === 'released' || (item.status === 'reserved' && item.reserved_until !== null && new Date(item.reserved_until).getTime() <= Date.now())
       response.json({ available, prefix: normalized, fqdn: `${normalized}.${domains[0].name}` })
@@ -38,8 +40,10 @@ export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
       const normalized = prefix(request.body?.prefix); const cycle = String(request.body?.cycle ?? 'monthly'); const paymentMethod = String(request.body?.paymentMethod ?? 'alipay')
       if (!['monthly', 'yearly'].includes(cycle) || !['alipay', 'offline'].includes(paymentMethod)) throw new ApiError(400, 'INVALID_INPUT', '订阅周期或付款方式无效')
       await connection.beginTransaction()
-      const [domains] = await connection.query<DomainRow[]>('SELECT id, public_id, remote_id, name FROM domains WHERE public_id=? AND status<>\'error\' LIMIT 1 FOR UPDATE', [request.body?.domainId])
+      const [domains] = await connection.query<DomainRow[]>('SELECT id, public_id, remote_id, name, status FROM domains WHERE public_id=? LIMIT 1 FOR UPDATE', [request.body?.domainId])
       const domain = domains[0]; if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
+      const [grants] = await connection.query<RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=? AND status IN ('requested','approved','active','suspended') LIMIT 1 FOR UPDATE", [domain.id])
+      if (domain.status !== 'available' || grants[0]) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')
       const [plans] = await connection.query<(RowDataPacket & { monthly_price: string; yearly_price: string })[]>('SELECT monthly_price, yearly_price FROM plans WHERE kind=\'subdomain\' LIMIT 1')
       if (!plans[0]) throw new ApiError(500, 'PLAN_NOT_FOUND', '二级域名套餐未配置')
       const [existingRows] = await connection.query<(RowDataPacket & { id: number; status: string; reserved_until: Date | null })[]>('SELECT id, status, reserved_until FROM domain_namespaces WHERE domain_id=? AND normalized_prefix=? LIMIT 1 FOR UPDATE', [domain.id, normalized])

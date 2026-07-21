@@ -49,7 +49,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     await pool.query("INSERT INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail, adminHash])
     await pool.query("INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES ('plan-subdomain','subdomain','二级域名解析','测试',6,60,10), ('plan-root','root','主域名解析','测试',29,299,100)")
     await pool.query("INSERT INTO domain_sources (public_id, provider, name, status) VALUES ('source-test','manual','测试域名源','connected')")
-    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available')")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available'), ('domain-2',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-2','exclusive.test','available')")
     app = createApp({ db: pool, config, dnsProvider: dns, sendVerificationCode: async (email, purpose, code) => { codes.set(`${email}:${purpose}`, code) } })
     admin = request.agent(app); first = request.agent(app); second = request.agent(app)
   }, 30_000)
@@ -79,15 +79,23 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 })).status).toBe(201)
     expect(dns.records.at(-1)?.host).toBe('www.shop')
 
-    const grantResponse = await first.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '企业官网', contact: 'first@example.com' })
+    const conflictingGrant = await first.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '整域管理', contact: 'first@example.com' })
+    expect(conflictingGrant.status).toBe(409)
+    expect(conflictingGrant.body.error.code).toBe('ROOT_DOMAIN_HAS_NAMESPACES')
+
+    const grantResponse = await first.post('/api/portal/root-grants').send({ domainId: 'domain-2', useCase: '企业官网', contact: 'first@example.com' })
     expect(grantResponse.status).toBe(201); const grantId = grantResponse.body.grant.id
     expect((await admin.patch(`/api/root-grants/${grantId}`).send({ action: 'approve' })).status).toBe(200)
-    expect((await second.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '其他业务', contact: 'second@example.com', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
-    const rootOrder = (await first.get('/api/portal/domains/orders/mine')).body.find((item: { serviceName: string; status: string }) => item.serviceName === 'example.com' && item.status === 'pending')
+    expect((await second.post('/api/portal/root-grants').send({ domainId: 'domain-2', useCase: '其他业务', contact: 'second@example.com', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
+    const rootOrder = (await first.get('/api/portal/domains/orders/mine')).body.find((item: { serviceName: string; status: string }) => item.serviceName === 'exclusive.test' && item.status === 'pending')
     expect(rootOrder).toBeTruthy()
     expect((await first.post(`/api/portal/domains/orders/${rootOrder.id}/offline-proof`).send({ proof: 'root domain transfer' })).status).toBe(200)
     expect((await admin.post(`/api/orders/${rootOrder.id}/payment-confirm`).send()).status).toBe(200)
     expect((await first.post(`/api/portal/root-grants/${grantId}/records`).send({ type: 'TXT', host: '@', value: 'verified', ttl: 600 })).status).toBe(201)
+    const blockedAvailability = await second.get('/api/portal/domains/domain-2/availability?prefix=other')
+    expect(blockedAvailability.status).toBe(409)
+    expect(blockedAvailability.body.error.code).toBe('ROOT_DOMAIN_OCCUPIED')
+    expect((await second.post('/api/portal/domains/orders').send({ domainId: 'domain-2', prefix: 'other', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
 
     const alipayOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'pay', cycle: 'monthly', paymentMethod: 'alipay' })
     const fields = { app_id: config.alipayAppId!, out_trade_no: alipayOrder.body.order.number, trade_no: '2026072122000001', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
