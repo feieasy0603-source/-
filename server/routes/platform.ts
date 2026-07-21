@@ -6,6 +6,12 @@ import { loadPlatformState } from '../platform-data.js'
 import type { DnsProvider } from '../provider.js'
 import { activatePaidOrder, type PayableOrder } from '../payment/orders.js'
 
+function nonNegativeNumber(value: unknown): number | null {
+  if ((typeof value !== 'number' && typeof value !== 'string') || value === '') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
 export function platformRoutes(db: Pool | null, provider: DnsProvider) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
@@ -16,7 +22,7 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
   router.get('/domains', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).domains) } catch (error) { next(error) } })
   router.get('/domain-sources', async (_request, response, next) => { try { const [rows] = await requireDb().query('SELECT public_id AS id, provider, name, status, last_sync_at AS lastSyncAt, last_error AS lastError FROM domain_sources ORDER BY id'); response.json(rows) } catch (error) { next(error) } })
   router.get('/plans', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).plans) } catch (error) { next(error) } })
-  router.patch('/plans/:kind', async (request, response, next) => { try { const database = requireDb(); const monthly = Number(request.body?.monthlyPrice); const yearly = Number(request.body?.yearlyPrice); if (!['root', 'subdomain'].includes(request.params.kind) || monthly < 0 || yearly < 0) throw new ApiError(400, 'INVALID_INPUT', '套餐或价格无效'); await database.query('UPDATE plans SET monthly_price = ?, yearly_price = ? WHERE kind = ?', [monthly, yearly, request.params.kind]); response.json(await loadPlatformState(database)) } catch (error) { next(error) } })
+  router.patch('/plans/:kind', async (request, response, next) => { try { const database = requireDb(); const monthly = nonNegativeNumber(request.body?.monthlyPrice); const yearly = nonNegativeNumber(request.body?.yearlyPrice); if (!['root', 'subdomain'].includes(request.params.kind) || monthly === null || yearly === null) throw new ApiError(400, 'INVALID_INPUT', '套餐或价格无效'); await database.query('UPDATE plans SET monthly_price = ?, yearly_price = ? WHERE kind = ?', [monthly, yearly, request.params.kind]); response.json(await loadPlatformState(database)) } catch (error) { next(error) } })
 
   router.post('/domains/sync', async (_request, response, next) => {
     try {
@@ -62,13 +68,14 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
     try {
       const database = requireDb()
       const { customerId, domainId, serviceName, plan, cycle, amount, source = 'admin' } = request.body ?? {}
-      if (!customerId || !domainId || !serviceName || !['root', 'subdomain'].includes(plan) || !['monthly', 'yearly'].includes(cycle) || Number(amount) < 0) throw new ApiError(400, 'INVALID_INPUT', '订单信息不完整')
+      const numericAmount = nonNegativeNumber(amount)
+      if (!customerId || !domainId || !serviceName || !['root', 'subdomain'].includes(plan) || !['monthly', 'yearly'].includes(cycle) || numericAmount === null) throw new ApiError(400, 'INVALID_INPUT', '订单信息不完整')
       const [customers] = await database.query<(RowDataPacket & { id: number })[]>('SELECT id FROM customers WHERE public_id = ? LIMIT 1', [customerId])
       const [domains] = await database.query<(RowDataPacket & { id: number })[]>('SELECT id FROM domains WHERE public_id = ? LIMIT 1', [domainId])
       if (!customers[0] || !domains[0]) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '客户或域名不存在')
       const publicId = `order-${randomUUID()}`
       const number = `DNS${Date.now()}`
-      await database.query('INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [publicId, number, customers[0].id, domains[0].id, serviceName, plan, cycle, Number(amount), source, 'pending'])
+      await database.query('INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [publicId, number, customers[0].id, domains[0].id, serviceName, plan, cycle, numericAmount, source, 'pending'])
       await database.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['order', '新订单已创建', number])
       response.status(201).json(await loadPlatformState(database))
     } catch (error) { next(error) }

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Pool } from 'mysql2/promise'
 import { createApp } from './app.js'
 import type { DnsProvider } from './provider.js'
+import { parseRecordPayload } from './routes/dns.js'
 
 describe('API boundary', () => {
   it('returns a consistent unauthorized response', async () => {
@@ -108,5 +109,53 @@ describe('API boundary', () => {
     expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(429)
     expect((await forgot('198.51.100.10', 'other@example.com')).status).toBe(202)
     expect((await forgot('198.51.100.11', 'customer@example.com')).status).toBe(202)
+  })
+
+  it.each([
+    ['invalid IPv4', { type: 'A', host: '@', value: '999.0.2.1', ttl: 600 }],
+    ['invalid IPv6', { type: 'AAAA', host: '@', value: '2001:db8::xyz', ttl: 600 }],
+    ['invalid CNAME', { type: 'CNAME', host: 'www', value: 'bad..example.com', ttl: 600 }],
+    ['invalid NS', { type: 'NS', host: '@', value: '-ns.example.com', ttl: 600 }],
+    ['invalid MX name', { type: 'MX', host: '@', value: 'mx-.example.com', ttl: 600, priority: 10 }],
+    ['missing MX priority', { type: 'MX', host: '@', value: 'mx.example.com', ttl: 600 }],
+    ['out-of-range MX priority', { type: 'MX', host: '@', value: 'mx.example.com', ttl: 600, priority: 65536 }],
+    ['invalid CAA flags', { type: 'CAA', host: '@', value: '256 issue letsencrypt.org', ttl: 600 }],
+    ['invalid CAA value', { type: 'CAA', host: '@', value: '0 issue', ttl: 600 }],
+    ['invalid host', { type: 'TXT', host: 'bad..host', value: 'text', ttl: 600 }],
+    ['oversized host', { type: 'TXT', host: `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`, value: 'text', ttl: 600 }],
+    ['oversized value', { type: 'TXT', host: '@', value: 'x'.repeat(2001), ttl: 600 }],
+  ])('rejects %s DNS input', (_label, body) => {
+    expect(() => parseRecordPayload(body)).toThrow(expect.objectContaining({ status: 400, code: 'INVALID_DNS_RECORD' }))
+  })
+
+  it.each([
+    { type: 'A', host: '@', value: '192.0.2.1', ttl: 600 },
+    { type: 'AAAA', host: '@', value: '2001:db8::1', ttl: 600 },
+    { type: 'CNAME', host: 'www', value: 'cdn.example.com', ttl: 600 },
+    { type: 'MX', host: '@', value: 'mx.example.com', ttl: 600, priority: 10 },
+    { type: 'TXT', host: '@', value: 'v=spf1 -all', ttl: 600 },
+    { type: 'NS', host: '@', value: 'ns1.example.com', ttl: 600 },
+    { type: 'CAA', host: '@', value: '0 issue letsencrypt.org', ttl: 600 },
+  ])('accepts valid $type DNS input', body => {
+    expect(() => parseRecordPayload(body)).not.toThrow()
+  })
+
+  it('drops priority from non-MX records', () => {
+    expect(parseRecordPayload({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600, priority: 10 })).toEqual({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600, priority: undefined })
+  })
+
+  it.each([
+    ['NaN plan price', 'patch', '/api/plans/root', { monthlyPrice: 'NaN', yearlyPrice: 299 }],
+    ['infinite plan price', 'patch', '/api/plans/root', { monthlyPrice: 29, yearlyPrice: 'Infinity' }],
+    ['infinite order amount', 'post', '/api/orders', { customerId: 'customer-1', domainId: 'domain-1', serviceName: 'example.com', plan: 'root', cycle: 'yearly', amount: 'Infinity' }],
+  ])('rejects %s before writing', async (_label, method, path, body) => {
+    const writes: string[] = []
+    const db = { query: async (sql: string) => { if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]; writes.push(sql); return [[], []] } } as unknown as Pool
+    const app = createApp({ db })
+
+    const response = await (method === 'patch' ? request(app).patch(path) : request(app).post(path)).set('Cookie', 'chengyu_session=admin-token').send(body)
+
+    expect(response.status).toBe(400)
+    expect(writes).toEqual([])
   })
 })

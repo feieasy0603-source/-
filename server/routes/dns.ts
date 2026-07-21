@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
+import { domainToASCII } from 'node:url'
 import { Router as createRouter } from 'express'
 import type { Pool, RowDataPacket } from 'mysql2/promise'
 import { ApiError } from '../errors.js'
@@ -9,9 +11,33 @@ import type { DnsProvider, RecordPayload, RemoteZone } from '../provider.js'
 interface DomainRow extends RowDataPacket { id: number; public_id: string; remote_id: string; name: string }
 interface RecordRow extends RowDataPacket { id: number; public_id: string; remote_id: string; domain_id: number; remote_domain_id: string; domain_name: string; type: string; host: string; value: string; ttl: number; priority: number | null }
 
+function validDnsName(value: string): boolean {
+  try {
+    const name = value.endsWith('.') ? value.slice(0, -1) : value
+    const ascii = domainToASCII(name)
+    return Boolean(ascii) && ascii.length <= 253 && ascii.split('.').every(label => label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))
+  } catch { return false }
+}
+
+function validRecordValue(type: string, value: string): boolean {
+  if (!value || value.length > 2000) return false
+  if (type === 'A') return isIP(value) === 4
+  if (type === 'AAAA') return isIP(value) === 6
+  if (['CNAME', 'MX', 'NS'].includes(type)) return validDnsName(value)
+  if (type === 'CAA') {
+    const match = value.match(/^(\d{1,3})\s+([a-z0-9][a-z0-9-]{0,14})\s+(\S.*)$/i)
+    return Boolean(match && Number(match[1]) <= 255 && match[3].trim())
+  }
+  return type === 'TXT'
+}
+
 export function parseRecordPayload(body: Record<string, unknown>): RecordPayload {
-  const record = { host: String(body.host ?? '').trim(), type: String(body.type ?? '').toUpperCase(), value: String(body.value ?? '').trim(), ttl: Number(body.ttl), priority: body.priority === undefined ? undefined : Number(body.priority) }
-  if (!record.host || !record.value || !['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'CAA'].includes(record.type) || ![60, 600, 1800, 3600, 43200, 86400].includes(record.ttl)) throw new ApiError(400, 'INVALID_DNS_RECORD', '解析记录格式无效')
+  const record: RecordPayload = { host: String(body.host ?? '').trim(), type: String(body.type ?? '').toUpperCase(), value: String(body.value ?? '').trim(), ttl: Number(body.ttl), priority: undefined }
+  const priority = Number(body.priority)
+  const validHost = record.host.length <= 253 && (record.host === '@' || validDnsName(record.host))
+  const validPriority = record.type !== 'MX' || (body.priority !== undefined && body.priority !== null && body.priority !== '' && Number.isInteger(priority) && priority >= 0 && priority <= 65535)
+  if (!validHost || !validRecordValue(record.type, record.value) || !['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'CAA'].includes(record.type) || ![60, 600, 1800, 3600, 43200, 86400].includes(record.ttl) || !validPriority) throw new ApiError(400, 'INVALID_DNS_RECORD', '解析记录格式无效')
+  if (record.type === 'MX') record.priority = priority
   return record
 }
 
