@@ -2,7 +2,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import helmet from 'helmet'
 import type { Pool } from 'mysql2/promise'
 import { loadConfig, type ServerConfig } from './config.js'
-import { authRoutes, requireAdmin } from './routes/auth.js'
+import { authRoutes, portalAuthRoutes, requireAdmin, requireUser } from './routes/auth.js'
 import { AliyunDnsProvider } from './aliyun-provider.js'
 import { ApiError } from './errors.js'
 import { customerRoutes } from './routes/customer.js'
@@ -22,6 +22,8 @@ export function createApp(options: AppOptions): Express {
   app.use(express.json({ limit: '1mb' }))
   app.get('/api/health', (_request, response) => response.json({ ok: true }))
   app.use('/api/auth', authRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret }))
+  app.use('/api/portal/auth', portalAuthRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret }))
+  app.get('/api/portal/me', requireUser(options.db, config.sessionSecret), (request: Request & { userId?: number; customerId?: number }, response: Response) => response.json({ user: { id: request.userId, customerId: request.customerId } }))
   app.get('/api/me', requireAdmin(options.db, config.sessionSecret), (request: Request & { adminId?: number }, response: Response) => response.json({ user: { id: request.adminId } }))
   const provider = new AliyunDnsProvider(config.aliyunAccessKeyId, config.aliyunAccessKeySecret)
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db, provider))
