@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DnsProvider, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
-import { compensateCreate, compensateDelete, compensateUpdate } from './dns-change.js'
+import { compensateCreate, compensateDelete, compensateUpdate, DnsCommitUncertainError } from './dns-change.js'
 
 const zone: RemoteZone = { remoteId: 'zone-1', name: 'example.com' }
 const input: RecordPayload = { type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 }
@@ -61,5 +61,16 @@ describe('DNS change compensation', () => {
 
     expect(markError).toHaveBeenCalledOnce()
     expect(logger).toHaveBeenCalledWith(expect.any(AggregateError))
+  })
+
+  it('marks an uncertain commit without compensating the remote change', async () => {
+    const dns = provider()
+    const commitError = new DnsCommitUncertainError(new Error('connection lost during commit'))
+    const markError = vi.fn(async () => undefined)
+
+    await expect(compensateCreate({ provider: dns, zone, input, persist: async () => { throw commitError }, markError })).rejects.toBe(commitError)
+
+    expect(dns.deleteRecord).not.toHaveBeenCalled()
+    expect(markError).toHaveBeenCalledOnce()
   })
 })

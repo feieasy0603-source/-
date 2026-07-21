@@ -34,9 +34,9 @@ export function platformRoutes(db: Pool | null, provider: DnsProvider) {
         await connection.query("INSERT INTO domain_sources (public_id, provider, name, config_summary, status, last_sync_at) VALUES ('source-aliyun', 'aliyun', '统一阿里云账号', JSON_OBJECT('credentials','environment'), 'connected', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE status='connected', last_sync_at=UTC_TIMESTAMP(6), last_error=NULL")
         const [sources] = await connection.query<(RowDataPacket & { id: number })[]>('SELECT id FROM domain_sources WHERE public_id = ? LIMIT 1', ['source-aliyun'])
         const sourceId = sources[0]?.id
-        for (const zone of zones) await connection.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, synced_at) VALUES (?, ?, ?, ?, 'available', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE name=VALUES(name), synced_at=UTC_TIMESTAMP(6), status=IF(customer_id IS NULL,'available','assigned')", [`domain-${randomUUID()}`, sourceId, zone.remoteId, zone.name])
-        if (zones.length) await connection.query(`UPDATE domains SET status='error' WHERE source_id=? AND remote_id NOT IN (${zones.map(() => '?').join(',')})`, [sourceId, ...zones.map(zone => zone.remoteId)])
-        else await connection.query("UPDATE domains SET status='error' WHERE source_id=?", [sourceId])
+        for (const zone of zones) await connection.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, synced_at) VALUES (?, ?, ?, ?, 'available', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE name=VALUES(name), synced_at=UTC_TIMESTAMP(6), status=IF(error_source='dns','error',IF(customer_id IS NULL,'available','assigned')), error_source=IF(error_source='dns','dns',NULL)", [`domain-${randomUUID()}`, sourceId, zone.remoteId, zone.name])
+        if (zones.length) await connection.query(`UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND remote_id NOT IN (${zones.map(() => '?').join(',')}) AND (error_source IS NULL OR error_source<>'dns')`, [sourceId, ...zones.map(zone => zone.remoteId)])
+        else await connection.query("UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND (error_source IS NULL OR error_source<>'dns')", [sourceId])
         await connection.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['sync', '阿里云域名池同步完成', `同步 ${zones.length} 个域名`])
         await connection.commit()
       } catch (error) { await connection.rollback(); throw error } finally { connection.release() }

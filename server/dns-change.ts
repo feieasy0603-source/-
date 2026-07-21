@@ -10,6 +10,23 @@ interface CommonOptions {
   logger?: Logger
 }
 
+export class DnsCommitUncertainError extends Error {
+  constructor(cause: unknown) {
+    super('Database commit outcome is uncertain', { cause })
+    this.name = 'DnsCommitUncertainError'
+  }
+}
+
+async function handleLocalFailure(error: unknown, rollback: () => Promise<void>, markError: MarkError, logger: Logger): Promise<never> {
+  if (!(error instanceof DnsCommitUncertainError)) return compensate(error, rollback, markError, logger)
+  try {
+    await markError()
+  } catch (markErrorFailure) {
+    logger(new AggregateError([error, markErrorFailure], 'DNS database commit outcome is uncertain and marking the domain failed'))
+  }
+  throw error
+}
+
 async function compensate(localError: unknown, rollback: () => Promise<void>, markError: MarkError, logger: Logger): Promise<never> {
   try {
     await rollback()
@@ -24,20 +41,20 @@ async function compensate(localError: unknown, rollback: () => Promise<void>, ma
 export async function compensateCreate<T>(options: CommonOptions & { input: RecordPayload; persist: (remote: RemoteRecord) => Promise<T> }): Promise<T> {
   const remote = await options.provider.createRecord(options.zone, options.input)
   try { return await options.persist(remote) }
-  catch (error) { return compensate(error, () => options.provider.deleteRecord(options.zone, remote.remoteId), options.markError, options.logger ?? console.error) }
+  catch (error) { return handleLocalFailure(error, () => options.provider.deleteRecord(options.zone, remote.remoteId), options.markError, options.logger ?? console.error) }
 }
 
 export async function compensateUpdate<T>(options: CommonOptions & { remoteId: string; input: RecordPayload; previous: RecordPayload; persist: (remote: RemoteRecord) => Promise<T> }): Promise<T> {
   const remote = await options.provider.updateRecord(options.zone, options.remoteId, options.input)
   try { return await options.persist(remote) }
-  catch (error) { return compensate(error, async () => { await options.provider.updateRecord(options.zone, options.remoteId, options.previous) }, options.markError, options.logger ?? console.error) }
+  catch (error) { return handleLocalFailure(error, async () => { await options.provider.updateRecord(options.zone, options.remoteId, options.previous) }, options.markError, options.logger ?? console.error) }
 }
 
 export async function compensateDelete<T>(options: CommonOptions & { remoteId: string; previous: RecordPayload; remove: () => Promise<T>; restoreRemoteId: (remoteId: string) => Promise<void> }): Promise<T> {
   await options.provider.deleteRecord(options.zone, options.remoteId)
   try { return await options.remove() }
   catch (error) {
-    return compensate(error, async () => {
+    return handleLocalFailure(error, async () => {
       const replacement = await options.provider.createRecord(options.zone, options.previous)
       await options.restoreRemoteId(replacement.remoteId)
     }, options.markError, options.logger ?? console.error)

@@ -28,7 +28,11 @@ describe('namespace rules', () => {
     expect(mapNamespaceHost('shop', 'www')).toBe('www.shop')
     expect(mapNamespaceHost('shop', 'api.v2')).toBe('api.v2.shop')
     expect(mapNamespaceHost('shop', 'www.shop')).toBe('www.shop')
+    expect(mapNamespaceHost('shop', '*')).toBe('*.shop')
+    expect(mapNamespaceHost('shop', '_acme-challenge')).toBe('_acme-challenge.shop')
+    expect(mapNamespaceHost('shop', '_sip._tcp')).toBe('_sip._tcp.shop')
     expectCode(() => mapNamespaceHost('shop', 'other.example.com', 'example.com'), 'HOST_OUTSIDE_NAMESPACE')
+    expectCode(() => mapNamespaceHost('shop', 'www.*'), 'INVALID_HOST')
   })
 })
 

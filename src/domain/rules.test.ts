@@ -26,6 +26,14 @@ describe('commercial DNS rules', () => {
     expect(validateDnsRecord({ type, host: '@', value, ttl: 600, priority: type === 'MX' ? 10 : undefined })).toEqual({})
   })
 
+  it.each(['*', '*.www', '_acme-challenge', '_sip._tcp', '测试'])('accepts the legal DNS owner name %s', host => {
+    expect(validateDnsRecord({ type: 'TXT', host, value: 'verification', ttl: 600 })).toEqual({})
+  })
+
+  it.each(['www.*', 'foo*', '_*', 'bad..host'])('rejects the invalid DNS owner name %s', host => {
+    expect(validateDnsRecord({ type: 'TXT', host, value: 'verification', ttl: 600 })).toMatchObject({ host: expect.any(String) })
+  })
+
   it('returns field errors for invalid records', () => {
     expect(validateDnsRecord({ type: 'A', host: '', value: '999.1.1.1', ttl: 1 })).toEqual({
       host: '请输入主机记录',

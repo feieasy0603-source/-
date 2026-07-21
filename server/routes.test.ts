@@ -1,5 +1,5 @@
 import request from 'supertest'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Pool } from 'mysql2/promise'
 import { createApp } from './app.js'
 import type { DnsProvider } from './provider.js'
@@ -90,6 +90,104 @@ describe('API boundary', () => {
     expect(response.status).toBe(200)
     const staleUpdate = connectionQueries.find(item => item.sql.includes("SET status='error'") && item.sql.includes('remote_id NOT IN'))
     expect(staleUpdate?.values).toEqual([7, 'zone-current'])
+    expect(staleUpdate?.sql).toContain("error_source='sync'")
+    const currentUpsert = connectionQueries.find(item => item.sql.includes('ON DUPLICATE KEY UPDATE') && item.sql.includes('INSERT INTO domains'))
+    expect(currentUpsert?.sql).toContain("error_source='dns'")
+  })
+
+  it('rolls back all local writes before compensating a failed admin DNS create', async () => {
+    const rollback = vi.fn(async () => undefined)
+    const commit = vi.fn(async () => undefined)
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit,
+      rollback,
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => {
+        if (sql.startsWith('UPDATE domains SET record_count')) throw new Error('count failed')
+        return [[], []]
+      }),
+    }
+    const db = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        return [[], []]
+      },
+      getConnection: async () => connection,
+    } as unknown as Pool
+    const dnsProvider = {
+      createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
+      deleteRecord: vi.fn(async () => undefined),
+    } as unknown as DnsProvider
+
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+
+    expect(response.status).toBe(500)
+    expect(rollback).toHaveBeenCalledOnce()
+    expect(commit).not.toHaveBeenCalled()
+    expect(dnsProvider.deleteRecord).toHaveBeenCalledWith({ remoteId: 'zone-1', name: 'example.com' }, 'rr-new')
+  })
+
+  it('does not compensate a committed DNS create when response loading fails', async () => {
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit: vi.fn(async () => undefined),
+      rollback: vi.fn(async () => undefined),
+      release: vi.fn(),
+      query: vi.fn(async () => [[], []]),
+    }
+    const db = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        throw new Error('state loading failed')
+      },
+      getConnection: async () => connection,
+    } as unknown as Pool
+    const dnsProvider = {
+      createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
+      deleteRecord: vi.fn(async () => undefined),
+    } as unknown as DnsProvider
+
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+
+    expect(response.status).toBe(500)
+    expect(connection.commit).toHaveBeenCalledOnce()
+    expect(dnsProvider.deleteRecord).not.toHaveBeenCalled()
+  })
+
+  it('marks a DNS error without remote compensation when commit outcome is uncertain', async () => {
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit: vi.fn(async () => { throw new Error('connection lost during commit') }),
+      rollback: vi.fn(async () => undefined),
+      release: vi.fn(),
+      destroy: vi.fn(),
+      query: vi.fn(async () => [[], []]),
+    }
+    const writes: string[] = []
+    const db = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        writes.push(sql)
+        return [[], []]
+      },
+      getConnection: async () => connection,
+    } as unknown as Pool
+    const dnsProvider = {
+      createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
+      deleteRecord: vi.fn(async () => undefined),
+    } as unknown as DnsProvider
+
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+
+    expect(response.status).toBe(500)
+    expect(dnsProvider.deleteRecord).not.toHaveBeenCalled()
+    expect(writes).toContain("UPDATE domains SET status='error', error_source='dns' WHERE id=?")
+    expect(connection.rollback).not.toHaveBeenCalled()
+    expect(connection.destroy).toHaveBeenCalledOnce()
   })
 
   it('limits verification emails by proxy-resolved client IP and email', async () => {
@@ -138,6 +236,24 @@ describe('API boundary', () => {
     { type: 'CAA', host: '@', value: '0 issue letsencrypt.org', ttl: 600 },
   ])('accepts valid $type DNS input', body => {
     expect(() => parseRecordPayload(body)).not.toThrow()
+  })
+
+  it.each(['*', '*.www', '_acme-challenge', '_sip._tcp'])('accepts legal DNS owner name %s', host => {
+    expect(() => parseRecordPayload({ type: 'TXT', host, value: 'verification', ttl: 600 })).not.toThrow()
+  })
+
+  it.each(['www.*', 'foo*', '_*'])('rejects invalid DNS owner name %s', host => {
+    expect(() => parseRecordPayload({ type: 'TXT', host, value: 'verification', ttl: 600 })).toThrow(expect.objectContaining({ code: 'INVALID_DNS_RECORD' }))
+  })
+
+  it('limits verification emails per IP even when addresses vary', async () => {
+    const db = { query: async () => [[], []] } as unknown as Pool
+    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+
+    for (let index = 0; index < 30; index += 1) {
+      expect((await request(app).post('/api/portal/auth/forgot-password').set('X-Forwarded-For', '198.51.100.20').send({ email: `user-${index}@example.com` })).status).toBe(202)
+    }
+    expect((await request(app).post('/api/portal/auth/forgot-password').set('X-Forwarded-For', '198.51.100.20').send({ email: 'user-30@example.com' })).status).toBe(429)
   })
 
   it('drops priority from non-MX records', () => {

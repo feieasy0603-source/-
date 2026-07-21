@@ -38,12 +38,30 @@ function isHostname(value: string): boolean {
   return hostname.length <= 253 && hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
 }
 
+function isDnsOwnerName(value: string): boolean {
+  if (value === '@') return true
+  const hostname = value.replace(/\.$/, '')
+  const labels = hostname.split('.')
+  if (!hostname || hostname.length > 253 || labels.some(label => !label || label.length > 63)) return false
+  const asciiLabels = labels.map((label, index) => {
+    if (label === '*') return index === 0 ? label : ''
+    if (label.startsWith('_')) return /^_[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?$/i.test(label) ? label : ''
+    try {
+      const url = new URL(`http://${label}`)
+      if (url.username || url.password || url.port || url.pathname !== '/' || url.search || url.hash || url.hostname.includes('.')) return ''
+      return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(url.hostname) ? url.hostname : ''
+    } catch { return '' }
+  })
+  return asciiLabels.every(label => label.length > 0 && label.length <= 63) && asciiLabels.join('.').length <= 253
+}
+
 export function validateDnsRecord(input: DnsRecordInput): Record<string, string> {
   const errors: Record<string, string> = {}
   const host = input.host.trim()
   const value = input.value.trim()
 
   if (!host) errors.host = '请输入主机记录'
+  else if (!isDnsOwnerName(host)) errors.host = '请输入有效的主机记录'
   if (!allowedTtls.includes(input.ttl)) errors.ttl = '请选择有效的 TTL'
 
   if (!value) errors.value = '请输入记录值'

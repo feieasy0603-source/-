@@ -39,13 +39,14 @@ export function requireAdmin(db: Pool | null, sessionSecret = ''): RequestHandle
 export function authRoutes(options: AuthOptions): Router {
   const router = createRouter()
   const limiter = new LoginAttemptLimiter()
+  const ipLimiter = new LoginAttemptLimiter(100)
   router.post('/login', async (request, response, next) => {
     if (!options.db) return response.status(503).json({ error: { code: 'DATABASE_UNAVAILABLE', message: '数据库暂不可用' } })
     const email = String(request.body?.email ?? '').trim().toLowerCase()
     const password = String(request.body?.password ?? '')
     const ip = request.ip || request.socket.remoteAddress || 'unknown'
     const limitKey = `${ip}:${email}`
-    if (!limiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请稍后再试' } })
+    if (!ipLimiter.allow(ip) || !limiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请稍后再试' } })
     if (!email || !password) return response.status(400).json({ error: { code: 'INVALID_INPUT', message: '请输入邮箱和密码', fields: { email: '邮箱和密码不能为空' } } })
     try {
       const [rows] = await options.db.query<AdminRow[]>('SELECT id, email, password_hash, status FROM admins WHERE email = ? LIMIT 1', [email])
@@ -76,7 +77,9 @@ function portalError(error: unknown, response: Response, next: NextFunction): vo
 export function portalAuthRoutes(options: PortalAuthOptions): Router {
   const router = createRouter()
   const limiter = new LoginAttemptLimiter()
+  const loginIpLimiter = new LoginAttemptLimiter(100)
   const verificationLimiter = new LoginAttemptLimiter(3)
+  const verificationIpLimiter = new LoginAttemptLimiter(30)
   const repository = () => {
     if (!options.db) throw new UserAuthError('DATABASE_UNAVAILABLE', '数据库暂不可用')
     return new MySqlUserAuthRepository(options.db)
@@ -84,8 +87,9 @@ export function portalAuthRoutes(options: PortalAuthOptions): Router {
   const send = options.sendVerificationCode ?? (async () => undefined)
   router.post('/register', async (request, response, next) => {
     const email = String(request.body?.email ?? '').trim().toLowerCase()
-    const limitKey = `${request.ip || request.socket.remoteAddress || 'unknown'}:${email}`
-    if (!verificationLimiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '验证码发送过于频繁，请稍后再试' } })
+    const ip = request.ip || request.socket.remoteAddress || 'unknown'
+    const limitKey = `${ip}:${email}`
+    if (!verificationIpLimiter.allow(ip) || !verificationLimiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '验证码发送过于频繁，请稍后再试' } })
     try {
       const repo = repository()
       const user = await registerUser(repo, email, String(request.body?.password ?? ''))
@@ -104,7 +108,7 @@ export function portalAuthRoutes(options: PortalAuthOptions): Router {
     const ip = request.ip || request.socket.remoteAddress || 'unknown'
     const email = String(request.body?.email ?? '').trim().toLowerCase()
     const limitKey = `${ip}:${email}`
-    if (!limiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请稍后再试' } })
+    if (!loginIpLimiter.allow(ip) || !limiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '登录尝试过于频繁，请稍后再试' } })
     try {
       const user = await authenticateUser(repository(), email, String(request.body?.password ?? ''))
       const token = createSessionToken()
@@ -124,8 +128,9 @@ export function portalAuthRoutes(options: PortalAuthOptions): Router {
   })
   router.post('/forgot-password', async (request, response, next) => {
     const email = String(request.body?.email ?? '').trim().toLowerCase()
-    const limitKey = `${request.ip || request.socket.remoteAddress || 'unknown'}:${email}`
-    if (!verificationLimiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '验证码发送过于频繁，请稍后再试' } })
+    const ip = request.ip || request.socket.remoteAddress || 'unknown'
+    const limitKey = `${ip}:${email}`
+    if (!verificationIpLimiter.allow(ip) || !verificationLimiter.allow(limitKey)) return response.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: '验证码发送过于频繁，请稍后再试' } })
     try {
       const repo = repository()
       try { const code = await issueVerificationCode(repo, email, 'reset_password', options.sessionSecret); await send(email, 'reset_password', code) } catch (error) { if (!(error instanceof UserAuthError) || error.code !== 'USER_NOT_FOUND') throw error }

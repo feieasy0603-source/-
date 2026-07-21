@@ -11,6 +11,15 @@ function validLabels(value: string): boolean {
   return value.length <= 253 && value.split('.').every(label => label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
 }
 
+function validOwnerLabels(value: string): boolean {
+  const labels = value.split('.')
+  return value.length <= 253 && labels.every((label, index) => {
+    if (label === '*') return index === 0
+    if (label.startsWith('_')) return /^_[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?$/.test(label)
+    return label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
+  })
+}
+
 export function normalizeNamespace(prefix: string): string {
   const normalized = domainToASCII(prefix.trim().toLowerCase())
   if (!normalized || normalized.includes('.') || !validLabels(normalized)) throw new NamespaceRuleError('INVALID_NAMESPACE', '二级域名前缀格式无效')
@@ -40,7 +49,7 @@ export function mapNamespaceHost(prefixInput: string, hostInput: string, rootDom
   const rawHost = hostInput.trim().toLowerCase().replace(/\.$/, '')
   if (rawHost === '@') return prefix
   let host = domainToASCII(rawHost)
-  if (!host || !validLabels(host)) throw new NamespaceRuleError('INVALID_HOST', '主机记录格式无效')
+  if (!host || !validOwnerLabels(host)) throw new NamespaceRuleError('INVALID_HOST', '主机记录格式无效')
   let wasAbsolute = false
   if (rootDomain) {
     const root = domainToASCII(rootDomain.trim().toLowerCase())

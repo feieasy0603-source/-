@@ -36,4 +36,37 @@ describe('Aliyun DNS provider', () => {
   it('rejects provider calls when credentials are missing', async () => {
     await expect(new AliyunDnsProvider('', '').listZones()).rejects.toMatchObject({ code: 'PROVIDER_NOT_CONFIGURED', status: 503 })
   })
+
+  it('maps transport failures to a provider error', async () => {
+    const fetcher = vi.fn(async () => { throw new TypeError('fetch failed') })
+
+    await expect(new AliyunDnsProvider('key-id', 'key-secret', fetcher).listZones()).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+  })
+
+  it('maps invalid provider JSON to a provider error', async () => {
+    const fetcher = vi.fn(async () => new Response('<html>bad gateway</html>', { status: 502 }))
+
+    await expect(new AliyunDnsProvider('key-id', 'key-secret', fetcher).listZones()).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+  })
+
+  it.each([null, {}, [], 'ok'])('rejects a malformed successful zone response: %j', async payload => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }))
+
+    await expect(new AliyunDnsProvider('key-id', 'key-secret', fetcher).listZones()).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+  })
+
+  it('rejects a create response without a record id', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200 }))
+
+    await expect(new AliyunDnsProvider('key-id', 'key-secret', fetcher).createRecord({ remoteId: 'zone-1', name: 'example.cn' }, { type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+  })
+
+  it('rejects update and delete responses without a record id', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200 }))
+    const provider = new AliyunDnsProvider('key-id', 'key-secret', fetcher)
+    const zone = { remoteId: 'zone-1', name: 'example.cn' }
+
+    await expect(provider.updateRecord(zone, 'rr-1', { type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+    await expect(provider.deleteRecord(zone, 'rr-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR', status: 502 })
+  })
 })

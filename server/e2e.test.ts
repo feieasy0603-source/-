@@ -18,7 +18,7 @@ class MemoryDnsProvider implements DnsProvider {
   async listZones() { return [{ remoteId: 'zone-1', name: 'example.com' }] }
   async listRecords() { return this.records }
   async createRecord(_zone: RemoteZone, record: RecordPayload) { const created = { remoteId: `rr-${this.records.length + 1}`, ...record }; this.records.push(created); return created }
-  async updateRecord(_zone: RemoteZone, remoteId: string, record: RecordPayload) { const updated = { remoteId, ...record }; this.records = this.records.map(item => item.remoteId === remoteId ? updated : item); return updated }
+  async updateRecord(_zone: RemoteZone, remoteId: string, record: RecordPayload) { const updated = { remoteId, ...record }; this.records = this.records.map(item => item.remoteId === remoteId ? updated : item); if (record.value === 'concurrent-a') await new Promise(resolve => setTimeout(resolve, 50)); return updated }
   async deleteRecord(_zone: RemoteZone, remoteId: string) { this.records = this.records.filter(item => item.remoteId !== remoteId) }
 }
 
@@ -49,7 +49,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     await pool.query("INSERT INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail, adminHash])
     await pool.query("INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES ('plan-subdomain','subdomain','二级域名解析','测试',6,60,10), ('plan-root','root','主域名解析','测试',29,299,100)")
     await pool.query("INSERT INTO domain_sources (public_id, provider, name, status) VALUES ('source-test','manual','测试域名源','connected')")
-    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available'), ('domain-2',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-2','exclusive.test','available')")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available'), ('domain-2',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-2','exclusive.test','available'), ('domain-3',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-3','race.test','available')")
     app = createApp({ db: pool, config, dnsProvider: dns, sendVerificationCode: async (email, purpose, code) => { codes.set(`${email}:${purpose}`, code) } })
     admin = request.agent(app); first = request.agent(app); second = request.agent(app)
   }, 30_000)
@@ -78,6 +78,10 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect((await first.patch(`/api/portal/domains/namespaces/${namespace.id}/renewal`).send({ enabled: false })).status).toBe(200)
     expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 })).status).toBe(201)
     expect(dns.records.at(-1)?.host).toBe('www.shop')
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'TXT', host: '*', value: 'wildcard', ttl: 600 })).status).toBe(201)
+    expect(dns.records.at(-1)?.host).toBe('*.shop')
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'TXT', host: '_sip._tcp', value: 'service', ttl: 600 })).status).toBe(201)
+    expect(dns.records.at(-1)?.host).toBe('_sip._tcp.shop')
 
     const conflictingGrant = await first.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '整域管理', contact: 'first@example.com' })
     expect(conflictingGrant.status).toBe(409)
@@ -123,4 +127,61 @@ describe.sequential('MySQL-backed portal workflow', () => {
     const [notifications] = await pool.query<(mysql.RowDataPacket & { template: string })[]>('SELECT template FROM notifications')
     expect([...new Set(notifications.map(item => item.template))]).toEqual(expect.arrayContaining(['order_created', 'offline_payment_confirmed', 'payment_success', 'grant_updated', 'expiry_reminder']))
   }, 30_000)
+
+  it('blocks root-record access when legacy namespace data conflicts with an active grant', async () => {
+    const [grants] = await pool.query<(mysql.RowDataPacket & { public_id: string; domain_id: number; customer_id: number })[]>("SELECT public_id, domain_id, customer_id FROM root_domain_grants WHERE status='active' LIMIT 1")
+    const grant = grants[0]
+    const [records] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>('SELECT public_id FROM dns_records WHERE domain_id=? AND namespace_id IS NULL LIMIT 1', [grant.domain_id])
+    await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status) VALUES ('namespace-legacy-conflict', ?, ?, 'legacy', 'legacy.exclusive.test', 'active')", [grant.domain_id, grant.customer_id])
+
+    const list = await first.get(`/api/portal/root-grants/${grant.public_id}/records`)
+    const update = await first.patch(`/api/portal/root-grants/${grant.public_id}/records/${records[0].public_id}`).send({ type: 'TXT', host: '@', value: 'changed', ttl: 600 })
+    const remove = await first.delete(`/api/portal/root-grants/${grant.public_id}/records/${records[0].public_id}`)
+
+    expect([list, update, remove].map(response => response.status)).toEqual([409, 409, 409])
+    expect([list, update, remove].map(response => response.body.error.code)).toEqual(['ROOT_DOMAIN_HAS_NAMESPACES', 'ROOT_DOMAIN_HAS_NAMESPACES', 'ROOT_DOMAIN_HAS_NAMESPACES'])
+    await pool.query("DELETE FROM domain_namespaces WHERE public_id='namespace-legacy-conflict'")
+  })
+
+  it('serializes concurrent updates of the same DNS record', async () => {
+    const [grants] = await pool.query<(mysql.RowDataPacket & { public_id: string; domain_id: number })[]>("SELECT public_id, domain_id FROM root_domain_grants WHERE status='active' LIMIT 1")
+    const [records] = await pool.query<(mysql.RowDataPacket & { public_id: string; remote_id: string })[]>('SELECT public_id, remote_id FROM dns_records WHERE domain_id=? AND namespace_id IS NULL LIMIT 1', [grants[0].domain_id])
+    const path = `/api/portal/root-grants/${grants[0].public_id}/records/${records[0].public_id}`
+
+    const [firstUpdate, secondUpdate] = await Promise.all([
+      first.patch(path).send({ type: 'TXT', host: '@', value: 'concurrent-a', ttl: 600 }),
+      first.patch(path).send({ type: 'TXT', host: '@', value: 'concurrent-b', ttl: 600 }),
+    ])
+
+    expect([firstUpdate.status, secondUpdate.status]).toEqual([200, 200])
+    const [stored] = await pool.query<(mysql.RowDataPacket & { value: string })[]>('SELECT value FROM dns_records WHERE public_id=?', [records[0].public_id])
+    expect(dns.records.find(record => record.remoteId === records[0].remote_id)?.value).toBe(stored[0].value)
+  })
+
+  it('allows only one winner between a namespace reservation and root grant request', async () => {
+    const [namespace, grant] = await Promise.all([
+      first.post('/api/portal/domains/orders').send({ domainId: 'domain-3', prefix: 'race', cycle: 'monthly', paymentMethod: 'offline' }),
+      second.post('/api/portal/root-grants').send({ domainId: 'domain-3', useCase: '并发隔离测试', contact: 'second@example.com' }),
+    ])
+
+    expect([namespace.status, grant.status].sort()).toEqual([201, 409])
+    expect(namespace.status === 409 ? namespace.body.error.code : grant.body.error.code).toMatch(/^(ROOT_DOMAIN_OCCUPIED|ROOT_DOMAIN_HAS_NAMESPACES)$/)
+  })
+
+  it('clears recovered sync errors without hiding DNS inconsistency errors', async () => {
+    expect((await admin.post('/api/domains/sync')).status).toBe(200)
+    const findAliyunZone = async () => {
+      const [rows] = await pool.query<(mysql.RowDataPacket & { id: number; status: string; error_source: string | null })[]>("SELECT d.id, d.status, d.error_source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE s.public_id='source-aliyun' AND d.remote_id='zone-1' LIMIT 1")
+      return rows[0]
+    }
+    const zone = await findAliyunZone()
+
+    await pool.query("UPDATE domains SET status='error', error_source='sync' WHERE id=?", [zone.id])
+    expect((await admin.post('/api/domains/sync')).status).toBe(200)
+    expect(await findAliyunZone()).toMatchObject({ status: 'available', error_source: null })
+
+    await pool.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [zone.id])
+    expect((await admin.post('/api/domains/sync')).status).toBe(200)
+    expect(await findAliyunZone()).toMatchObject({ status: 'error', error_source: 'dns' })
+  })
 })
