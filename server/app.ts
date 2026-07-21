@@ -1,0 +1,36 @@
+import express, { type Express, type NextFunction, type Request, type Response } from 'express'
+import helmet from 'helmet'
+import type { Pool } from 'mysql2/promise'
+import { loadConfig, type ServerConfig } from './config.js'
+import { authRoutes, requireAdmin } from './routes/auth.js'
+import { AliyunDnsProvider } from './aliyun-provider.js'
+import { ApiError } from './errors.js'
+import { customerRoutes } from './routes/customer.js'
+import { dnsRoutes } from './routes/dns.js'
+import { platformRoutes } from './routes/platform.js'
+
+export interface AppOptions {
+  db: Pool | null
+  config?: ServerConfig
+}
+
+export function createApp(options: AppOptions): Express {
+  const config = options.config ?? loadConfig()
+  const app = express()
+  app.disable('x-powered-by')
+  app.use(helmet())
+  app.use(express.json({ limit: '1mb' }))
+  app.get('/api/health', (_request, response) => response.json({ ok: true }))
+  app.use('/api/auth', authRoutes({ db: options.db, cookieSecure: config.isProduction }))
+  app.get('/api/me', requireAdmin(options.db), (request: Request & { adminId?: number }, response: Response) => response.json({ user: { id: request.adminId } }))
+  const provider = new AliyunDnsProvider(config.aliyunAccessKeyId, config.aliyunAccessKeySecret)
+  app.use('/api', requireAdmin(options.db), platformRoutes(options.db, provider))
+  app.use('/api/my', requireAdmin(options.db), customerRoutes(options.db))
+  app.use('/api/domains', requireAdmin(options.db), dnsRoutes(options.db, provider))
+  app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
+    if (error instanceof ApiError) return response.status(error.status).json({ error: { code: error.code, message: error.message, ...(error.fields ? { fields: error.fields } : {}) } })
+    console.error(error)
+    response.status(500).json({ error: { code: 'INTERNAL_ERROR', message: '服务器暂时无法处理请求' } })
+  })
+  return app
+}

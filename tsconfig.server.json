@@ -13,6 +13,6 @@
     "sourceMap": true,
     "composite": true
   },
-  "include": ["server/**/*.ts"]
+  "include": ["server/**/*.ts"],
+  "exclude": ["server/**/*.test.ts"]
 }
-

@@ -11,6 +11,7 @@ const pool = createDbPool(config.mysqlUrl)
 const migrationsDir = fileURLToPath(new URL('./migrations', import.meta.url))
 
 try {
+  await pool.query('CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(255) PRIMARY KEY, applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci')
   const [files] = await pool.query<(RowDataPacket & { name: string })[]>('SELECT name FROM schema_migrations')
   const applied = new Set(files.map(file => file.name))
   const migrationFiles = (await readdir(migrationsDir)).filter(file => /^\d+_.+\.sql$/.test(file)).sort()
