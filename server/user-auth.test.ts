@@ -14,6 +14,7 @@ import {
 class MemoryUserRepository implements UserAuthRepository {
   users: StoredUser[] = []
   codes: VerificationCode[] = []
+  revokedUserIds: number[] = []
 
   async findUserByEmail(email: string) { return this.users.find(user => user.email === email) ?? null }
   async createUser(email: string, passwordHash: string) {
@@ -26,7 +27,7 @@ class MemoryUserRepository implements UserAuthRepository {
     user.status = 'active'
     user.emailVerifiedAt = verifiedAt
   }
-  async updatePassword(userId: number, passwordHash: string) { this.users.find(item => item.id === userId)!.passwordHash = passwordHash }
+  async updatePasswordAndRevokeSessions(userId: number, passwordHash: string) { this.users.find(item => item.id === userId)!.passwordHash = passwordHash; this.revokedUserIds.push(userId) }
   async replaceCode(userId: number, purpose: VerificationPurpose, codeHash: string, expiresAt: Date) {
     this.codes = this.codes.filter(code => code.userId !== userId || code.purpose !== purpose || code.consumedAt)
     const code: VerificationCode = { id: this.codes.length + 1, userId, purpose, codeHash, expiresAt, attempts: 0, consumedAt: null }
@@ -83,6 +84,7 @@ describe('customer authentication', () => {
     await resetPassword(repository, user.email, code, 'new correct horse battery staple', 'secret', new Date('2026-07-21T10:05:00Z'))
 
     await expect(authenticateUser(repository, user.email, 'new correct horse battery staple')).resolves.toMatchObject({ id: user.id })
+    expect(repository.revokedUserIds).toEqual([user.id])
     await expect(resetPassword(repository, user.email, code, 'one more password value', 'secret', new Date('2026-07-21T10:06:00Z'))).rejects.toMatchObject({ code: 'CODE_ALREADY_USED' })
   })
 })

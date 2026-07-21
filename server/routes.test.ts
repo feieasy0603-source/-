@@ -33,6 +33,8 @@ describe('API boundary', () => {
     } as unknown as Pool
     const app = createApp({ db, config: {
       port: 4173,
+      host: '127.0.0.1',
+      trustProxy: 'loopback',
       mysqlUrl: 'unused',
       sessionSecret: 'test-session-secret',
       adminEmail: 'admin@example.com',
@@ -53,7 +55,7 @@ describe('API boundary', () => {
   it('lets a customer update auto-renewal only through the portal session', async () => {
     const queries: string[] = []
     const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool
-    const response = await request(createApp({ db, config: { port: 4173, mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } }))
+    const response = await request(createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } }))
       .patch('/api/portal/domains/namespaces/namespace-1/renewal').set('Cookie', 'chengyu_portal_session=portal-token').send({ enabled: false })
     expect(response.status).toBe(200)
     expect(queries.some(sql => sql.startsWith('UPDATE subscriptions'))).toBe(true)
@@ -80,12 +82,31 @@ describe('API boundary', () => {
       getConnection: async () => connection,
     } as unknown as Pool
     const dnsProvider = { listZones: async () => [{ remoteId: 'zone-current', name: 'current.example' }] } as unknown as DnsProvider
-    const app = createApp({ db, dnsProvider, config: { port: 4173, mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+    const app = createApp({ db, dnsProvider, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
 
     const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
 
     expect(response.status).toBe(200)
     const staleUpdate = connectionQueries.find(item => item.sql.includes("SET status='error'") && item.sql.includes('remote_id NOT IN'))
     expect(staleUpdate?.values).toEqual([7, 'zone-current'])
+  })
+
+  it('limits verification emails by proxy-resolved client IP and email', async () => {
+    const db = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM users WHERE email')) return [[{ id: 4, public_id: 'user-4', customer_id: 8, email: 'customer@example.com', password_hash: 'unused', status: 'active', email_verified_at: new Date() }], []]
+        if (sql.startsWith('INSERT INTO verification_codes')) return [{ insertId: 10 }, []]
+        return [[], []]
+      },
+    } as unknown as Pool
+    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+    const forgot = (ip: string, email: string) => request(app).post('/api/portal/auth/forgot-password').set('X-Forwarded-For', ip).send({ email })
+
+    expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(202)
+    expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(202)
+    expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(202)
+    expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(429)
+    expect((await forgot('198.51.100.10', 'other@example.com')).status).toBe(202)
+    expect((await forgot('198.51.100.11', 'customer@example.com')).status).toBe(202)
   })
 })

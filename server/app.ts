@@ -25,6 +25,7 @@ export interface AppOptions {
 export function createApp(options: AppOptions): Express {
   const config = options.config ?? loadConfig()
   const app = express()
+  app.set('trust proxy', config.trustProxy)
   app.disable('x-powered-by')
   app.use(helmet())
   app.use(express.json({ limit: '1mb' }))

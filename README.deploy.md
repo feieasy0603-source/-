@@ -23,6 +23,8 @@ FLUSH PRIVILEGES;
 ```env
 NODE_ENV=production
 PORT=4173
+HOST=127.0.0.1
+TRUST_PROXY=loopback
 MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chengyu_dns
 SESSION_SECRET=replace-with-at-least-32-random-characters
 ADMIN_EMAIL=admin@example.com
@@ -63,7 +65,7 @@ npm run build
 npm run server
 ```
 
-服务默认监听 `127.0.0.1:4173`，同时提供前端页面和 `/api`。健康检查地址：
+服务默认监听 `127.0.0.1:4173`，同时提供前端页面和 `/api`。`TRUST_PROXY=loopback` 表示只信任来自本机反向代理的转发头；该配置假设应用前只有一层位于本机的 Nginx、Caddy 或网关。若代理不在本机，必须按实际可信代理网段调整该值，不能直接信任任意来源。健康检查地址：
 
 ```text
 GET http://127.0.0.1:4173/api/health

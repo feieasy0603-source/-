@@ -22,4 +22,12 @@ describe('server authentication primitives', () => {
     expect(limiter.allow('127.0.0.1', 1002)).toBe(false)
     expect(limiter.allow('127.0.0.1', 61_001)).toBe(true)
   })
+
+  it('bounds stored keys and frees capacity after entries expire', () => {
+    const limiter = new LoginAttemptLimiter(1, 100, 2)
+    expect(limiter.allow('first', 0)).toBe(true)
+    expect(limiter.allow('second', 0)).toBe(true)
+    expect(limiter.allow('third', 0)).toBe(false)
+    expect(limiter.allow('third', 101)).toBe(true)
+  })
 })

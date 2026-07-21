@@ -29,7 +29,7 @@ export interface UserAuthRepository {
   findUserByEmail(email: string): Promise<StoredUser | null>
   createUser(email: string, passwordHash: string): Promise<StoredUser>
   activateUser(userId: number, verifiedAt: Date): Promise<void>
-  updatePassword(userId: number, passwordHash: string): Promise<void>
+  updatePasswordAndRevokeSessions(userId: number, passwordHash: string): Promise<void>
   replaceCode(userId: number, purpose: VerificationPurpose, codeHash: string, expiresAt: Date): Promise<VerificationCode>
   findLatestCode(userId: number, purpose: VerificationPurpose): Promise<VerificationCode | null>
   incrementCodeAttempts(codeId: number): Promise<void>
@@ -100,7 +100,7 @@ export async function resetPassword(repository: UserAuthRepository, email: strin
   const normalized = normalizeEmail(email)
   validateCredentials(normalized, password)
   const user = await verifyEmailCode(repository, normalized, code, 'reset_password', secret, now)
-  await repository.updatePassword(user.id, await hashPassword(password))
+  await repository.updatePasswordAndRevokeSessions(user.id, await hashPassword(password))
 }
 
 interface UserRow extends RowDataPacket { id: number; public_id: string; customer_id: number; email: string; password_hash: string; status: UserStatus; email_verified_at: Date | null }
@@ -129,7 +129,18 @@ export class MySqlUserAuthRepository implements UserAuthRepository {
     } finally { connection.release() }
   }
   async activateUser(userId: number, verifiedAt: Date): Promise<void> { await this.db.query("UPDATE users SET status='active', email_verified_at=? WHERE id=?", [verifiedAt, userId]) }
-  async updatePassword(userId: number, passwordHash: string): Promise<void> { await this.db.query('UPDATE users SET password_hash=? WHERE id=?', [passwordHash, userId]) }
+  async updatePasswordAndRevokeSessions(userId: number, passwordHash: string): Promise<void> {
+    const connection = await this.db.getConnection()
+    try {
+      await connection.beginTransaction()
+      await connection.query('UPDATE users SET password_hash=? WHERE id=?', [passwordHash, userId])
+      await connection.query('UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6) WHERE user_id=? AND revoked_at IS NULL', [userId])
+      await connection.commit()
+    } catch (error) {
+      await connection.rollback()
+      throw error
+    } finally { connection.release() }
+  }
   async replaceCode(userId: number, purpose: VerificationPurpose, hash: string, expiresAt: Date): Promise<VerificationCode> {
     await this.db.query('UPDATE verification_codes SET consumed_at=UTC_TIMESTAMP(6) WHERE user_id=? AND purpose=? AND consumed_at IS NULL', [userId, purpose])
     const [result] = await this.db.query<ResultSetHeader>('INSERT INTO verification_codes (user_id, purpose, code_hash, expires_at) VALUES (?, ?, ?, ?)', [userId, purpose, hash, expiresAt])

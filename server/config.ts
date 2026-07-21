@@ -2,6 +2,8 @@ import 'dotenv/config'
 
 export interface ServerConfig {
   port: number
+  host: string
+  trustProxy: string | boolean
   mysqlUrl: string
   sessionSecret: string
   adminEmail: string
@@ -26,6 +28,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const sessionSecret = env.SESSION_SECRET ?? ''
   return {
     port: Number(env.PORT ?? 4173),
+    host: env.HOST ?? '127.0.0.1',
+    trustProxy: env.TRUST_PROXY === 'true' ? true : env.TRUST_PROXY === 'false' ? false : env.TRUST_PROXY ?? 'loopback',
     mysqlUrl,
     sessionSecret,
     adminEmail: env.ADMIN_EMAIL ?? 'admin@example.com',

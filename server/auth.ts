@@ -9,10 +9,19 @@ const parallelization = 1
 
 export class LoginAttemptLimiter {
   private readonly attempts = new Map<string, { count: number; resetAt: number }>()
-  constructor(private readonly maxAttempts = 10, private readonly windowMs = 15 * 60_000) {}
+  constructor(private readonly maxAttempts = 10, private readonly windowMs = 15 * 60_000, private readonly maxKeys = 10_000) {}
   allow(key: string, now = Date.now()): boolean {
-    const current = this.attempts.get(key)
-    if (!current || current.resetAt <= now) { this.attempts.set(key, { count: 1, resetAt: now + this.windowMs }); return true }
+    let current = this.attempts.get(key)
+    if (current && current.resetAt <= now) {
+      this.attempts.delete(key)
+      current = undefined
+    }
+    if (!current) {
+      for (const [storedKey, attempt] of this.attempts) if (attempt.resetAt <= now) this.attempts.delete(storedKey)
+      if (this.attempts.size >= this.maxKeys) return false
+      this.attempts.set(key, { count: 1, resetAt: now + this.windowMs })
+      return true
+    }
     if (current.count >= this.maxAttempts) return false
     current.count += 1
     return true

@@ -16,7 +16,7 @@ if (existsSync(staticDir)) {
   app.use(express.static(staticDir))
   app.get(/^(?!\/api).*/, (_request, response) => response.sendFile(resolve(staticDir, 'index.html')))
 }
-const server = app.listen(config.port, () => console.log(`Chengyu DNS listening on http://127.0.0.1:${config.port}`))
+const server = app.listen(config.port, config.host, () => console.log(`Chengyu DNS listening on http://${config.host}:${config.port}`))
 const sender = createSmtpSender(config)
 const maintenance = () => runMaintenanceJobs(db, sender).catch(error => console.error('Maintenance job failed', error))
 void maintenance()
