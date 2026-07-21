@@ -1,0 +1,35 @@
+import { createHash, randomBytes, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto'
+function scrypt(password: string, salt: Buffer, length: number, options: { N: number; r: number; p: number }): Promise<Buffer> {
+  return new Promise((resolve, reject) => nodeScrypt(password, salt, length, options, (error, derived) => error ? reject(error) : resolve(derived as Buffer)))
+}
+const keyLength = 64
+const cost = 16384
+const blockSize = 8
+const parallelization = 1
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16)
+  const derived = (await scrypt(password, salt, keyLength, { N: cost, r: blockSize, p: parallelization })) as Buffer
+  return `scrypt$${cost}$${blockSize}$${parallelization}$${salt.toString('hex')}$${derived.toString('hex')}`
+}
+
+export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
+  try {
+    const [algorithm, costText, blockText, parallelText, saltHex, hashHex] = encoded.split('$')
+    if (algorithm !== 'scrypt' || !costText || !blockText || !parallelText || !saltHex || !hashHex) return false
+    const salt = Buffer.from(saltHex, 'hex')
+    const expected = Buffer.from(hashHex, 'hex')
+    const derived = (await scrypt(password, salt, expected.length, { N: Number(costText), r: Number(blockText), p: Number(parallelText) })) as Buffer
+    return derived.length === expected.length && timingSafeEqual(derived, expected)
+  } catch {
+    return false
+  }
+}
+
+export function createSessionToken(): string {
+  return randomBytes(32).toString('hex')
+}
+
+export function hashSessionToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
