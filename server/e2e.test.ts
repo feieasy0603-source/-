@@ -1,0 +1,118 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import mysql, { type Pool } from 'mysql2/promise'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from './app.js'
+import { hashPassword } from './auth.js'
+import { loadConfig, type ServerConfig } from './config.js'
+import { createDbPool } from './db.js'
+import { runMaintenanceJobs } from './jobs.js'
+import { signAlipayFields } from './payment/alipay.js'
+import type { DnsProvider, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
+
+class MemoryDnsProvider implements DnsProvider {
+  records: RemoteRecord[] = []
+  async listZones() { return [{ remoteId: 'zone-1', name: 'example.com' }] }
+  async listRecords() { return this.records }
+  async createRecord(_zone: RemoteZone, record: RecordPayload) { const created = { remoteId: `rr-${this.records.length + 1}`, ...record }; this.records.push(created); return created }
+  async updateRecord(_zone: RemoteZone, remoteId: string, record: RecordPayload) { const updated = { remoteId, ...record }; this.records = this.records.map(item => item.remoteId === remoteId ? updated : item); return updated }
+  async deleteRecord(_zone: RemoteZone, remoteId: string) { this.records = this.records.filter(item => item.remoteId !== remoteId) }
+}
+
+const baseConfig = loadConfig()
+const sourceUrl = new URL(baseConfig.mysqlUrl)
+const sourceDatabase = sourceUrl.pathname.slice(1)
+const testDatabase = `${sourceDatabase}_test`
+if (!/^[a-zA-Z0-9_]+_test$/.test(testDatabase)) throw new Error('Refusing to use an unsafe test database name')
+const serverUrl = new URL(sourceUrl); serverUrl.pathname = ''
+const testUrl = new URL(sourceUrl); testUrl.pathname = `/${testDatabase}`
+let pool: Pool
+
+async function migrate(db: Pool) {
+  const directory = fileURLToPath(new URL('./migrations', import.meta.url)); const files = (await readdir(directory)).filter(file => /^\d+_.+\.sql$/.test(file)).sort()
+  for (const file of files) { const sql = await readFile(join(directory, file), 'utf8'); for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement) }
+}
+
+describe.sequential('MySQL-backed portal workflow', () => {
+  const codes = new Map<string, string>(); const dns = new MemoryDnsProvider(); const keys = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
+  let app: ReturnType<typeof createApp>
+  let admin: ReturnType<typeof request.agent>; let first: ReturnType<typeof request.agent>; let second: ReturnType<typeof request.agent>
+  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
+
+  beforeAll(async () => {
+    const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.query(`CREATE DATABASE \`${testDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); await root.end()
+    pool = createDbPool(testUrl.toString()); await migrate(pool)
+    const adminHash = await hashPassword(config.adminPassword)
+    await pool.query("INSERT INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail, adminHash])
+    await pool.query("INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES ('plan-subdomain','subdomain','二级域名解析','测试',6,60,10), ('plan-root','root','主域名解析','测试',29,299,100)")
+    await pool.query("INSERT INTO domain_sources (public_id, provider, name, status) VALUES ('source-test','manual','测试域名源','connected')")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available')")
+    app = createApp({ db: pool, config, dnsProvider: dns, sendVerificationCode: async (email, purpose, code) => { codes.set(`${email}:${purpose}`, code) } })
+    admin = request.agent(app); first = request.agent(app); second = request.agent(app)
+  }, 30_000)
+
+  afterAll(async () => { if (pool) await pool.end(); const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.end() })
+
+  it('completes customer purchase, payment, DNS, grant and expiry workflows', async () => {
+    for (const [agent, email] of [[first, 'first@example.com'], [second, 'second@example.com']] as const) {
+      expect((await agent.post('/api/portal/auth/register').send({ email, password: 'correct horse battery staple' })).status).toBe(201)
+      expect((await agent.post('/api/portal/auth/verify-email').send({ email, code: codes.get(`${email}:verify_email`) })).status).toBe(200)
+      expect((await agent.post('/api/portal/auth/login').send({ email, password: 'correct horse battery staple' })).status).toBe(200)
+    }
+    expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    expect((await first.get('/api/me')).status).toBe(401)
+    expect((await admin.get('/api/portal/me')).status).toBe(401)
+
+    expect((await first.get('/api/portal/domains/domain-1/availability?prefix=Shop')).body.available).toBe(true)
+    const created = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'Shop', cycle: 'monthly', paymentMethod: 'offline' })
+    expect(created.status).toBe(201); const orderId = created.body.order.id
+    expect((await second.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'shop', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
+    expect((await first.post(`/api/portal/domains/orders/${orderId}/offline-proof`).send({ proof: 'bank transfer 8206' })).status).toBe(200)
+    expect((await admin.post(`/api/orders/${orderId}/payment-confirm`).send()).status).toBe(200)
+
+    const namespace = (await first.get('/api/portal/domains/namespaces/mine')).body[0]
+    expect(namespace).toMatchObject({ fqdn: 'shop.example.com', status: 'active', autoRenew: true })
+    expect((await first.patch(`/api/portal/domains/namespaces/${namespace.id}/renewal`).send({ enabled: false })).status).toBe(200)
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 })).status).toBe(201)
+    expect(dns.records.at(-1)?.host).toBe('www.shop')
+
+    const grantResponse = await first.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '企业官网', contact: 'first@example.com' })
+    expect(grantResponse.status).toBe(201); const grantId = grantResponse.body.grant.id
+    expect((await admin.patch(`/api/root-grants/${grantId}`).send({ action: 'approve' })).status).toBe(200)
+    expect((await second.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '其他业务', contact: 'second@example.com', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
+    const rootOrder = (await first.get('/api/portal/domains/orders/mine')).body.find((item: { serviceName: string; status: string }) => item.serviceName === 'example.com' && item.status === 'pending')
+    expect(rootOrder).toBeTruthy()
+    expect((await first.post(`/api/portal/domains/orders/${rootOrder.id}/offline-proof`).send({ proof: 'root domain transfer' })).status).toBe(200)
+    expect((await admin.post(`/api/orders/${rootOrder.id}/payment-confirm`).send()).status).toBe(200)
+    expect((await first.post(`/api/portal/root-grants/${grantId}/records`).send({ type: 'TXT', host: '@', value: 'verified', ttl: 600 })).status).toBe(201)
+
+    const alipayOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'pay', cycle: 'monthly', paymentMethod: 'alipay' })
+    const fields = { app_id: config.alipayAppId!, out_trade_no: alipayOrder.body.order.number, trade_no: '2026072122000001', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
+    const callback = { ...fields, sign: signAlipayFields(fields, keys.privateKey), sign_type: 'RSA2' }
+    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(callback)).text).toBe('success')
+    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(callback)).text).toBe('success')
+    const [payments] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM payment_transactions WHERE provider_trade_no=?', [fields.trade_no]); expect(payments).toHaveLength(1)
+
+    const lateOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'latepay', cycle: 'monthly', paymentMethod: 'alipay' })
+    await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 SECOND) WHERE public_id=?', [lateOrder.body.order.id])
+    const lateFields = { app_id: config.alipayAppId!, out_trade_no: lateOrder.body.order.number, trade_no: '2026072122000002', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
+    const lateCallback = { ...lateFields, sign: signAlipayFields(lateFields, keys.privateKey), sign_type: 'RSA2' }
+    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(lateCallback)).text).toBe('failure')
+
+    const expiring = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'expire', cycle: 'monthly', paymentMethod: 'offline' })
+    await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [expiring.body.order.id])
+    await pool.query('UPDATE domain_namespaces SET reserved_until=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [expiring.body.order.namespaceId])
+    await pool.query("UPDATE subscriptions SET expires_at=DATE_ADD(UTC_DATE(), INTERVAL 3 DAY) WHERE service_name='shop.example.com'")
+    await first.patch(`/api/portal/domains/namespaces/${namespace.id}/renewal`).send({ enabled: true })
+    expect((await runMaintenanceJobs(pool)).released).toBe(2)
+    await runMaintenanceJobs(pool)
+    expect((await second.get('/api/portal/domains/domain-1/availability?prefix=expire')).body.available).toBe(true)
+    const [renewals] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM orders WHERE source='renewal' AND service_name='shop.example.com'")
+    expect(renewals).toHaveLength(1)
+    const [notifications] = await pool.query<(mysql.RowDataPacket & { template: string })[]>('SELECT template FROM notifications')
+    expect([...new Set(notifications.map(item => item.template))]).toEqual(expect.arrayContaining(['order_created', 'offline_payment_confirmed', 'payment_success', 'grant_updated', 'expiry_reminder']))
+  }, 30_000)
+})

@@ -14,8 +14,8 @@ export class MySqlNotificationRepository implements NotificationRepository {
   async markFailed(id: number, attempts: number, error: string): Promise<void> { await this.db.query("UPDATE notifications SET status='failed', attempts=?, last_error=? WHERE id=?", [attempts, error, id]) }
 }
 
-const subjects: Record<string, string> = { verify_email: '澄域 DNS 邮箱验证码', reset_password: '澄域 DNS 密码重置验证码', payment_success: '澄域 DNS 付款成功', order_created: '澄域 DNS 订单已创建', grant_updated: '澄域 DNS 主域名授权状态更新' }
-function body(job: NotificationJob): string { if (job.template === 'verify_email') return `您的注册验证码是 ${String(job.payload.code)}，10 分钟内有效。`; if (job.template === 'reset_password') return `您的密码重置验证码是 ${String(job.payload.code)}，10 分钟内有效。`; if (job.template === 'payment_success') return `订单 ${String(job.payload.orderNumber)} 已付款成功，解析服务已生效。`; return `澄域 DNS 通知：${JSON.stringify(job.payload)}` }
+const subjects: Record<string, string> = { verify_email: '澄域 DNS 邮箱验证码', reset_password: '澄域 DNS 密码重置验证码', payment_success: '澄域 DNS 付款成功', offline_payment_confirmed: '澄域 DNS 线下付款已确认', order_created: '澄域 DNS 订单已创建', grant_updated: '澄域 DNS 主域名授权状态更新', expiry_reminder: '澄域 DNS 服务即将到期' }
+function body(job: NotificationJob): string { if (job.template === 'verify_email') return `您的注册验证码是 ${String(job.payload.code)}，10 分钟内有效。`; if (job.template === 'reset_password') return `您的密码重置验证码是 ${String(job.payload.code)}，10 分钟内有效。`; if (['payment_success', 'offline_payment_confirmed'].includes(job.template)) return `订单 ${String(job.payload.orderNumber)} 已付款成功，解析服务已生效。`; if (job.template === 'order_created') return `订单 ${String(job.payload.orderNumber)} 已创建，服务为 ${String(job.payload.serviceName)}。`; if (job.template === 'grant_updated') return `主域名 ${String(job.payload.domainName)} 的授权状态已更新为 ${String(job.payload.status)}。`; if (job.template === 'expiry_reminder') return `解析服务 ${String(job.payload.serviceName)} 将于 ${String(job.payload.expiresAt)} 到期。`; return `澄域 DNS 通知：${JSON.stringify(job.payload)}` }
 
 export class SmtpNotificationSender implements NotificationSender {
   constructor(private readonly transporter: Transporter, private readonly from: string) {}

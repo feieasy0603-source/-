@@ -17,6 +17,12 @@ describe('API boundary', () => {
     expect(JSON.stringify(response.body)).not.toContain('AccessKey')
   })
 
+  it('reports a service outage when portal registration has no database', async () => {
+    const response = await request(createApp({ db: null })).post('/api/portal/auth/register').send({ email: 'customer@example.com', password: 'correct horse battery staple' })
+    expect(response.status).toBe(503)
+    expect(response.body.error.code).toBe('DATABASE_UNAVAILABLE')
+  })
+
   it('keeps administrator and customer sessions isolated', async () => {
     const db = {
       query: async (sql: string) => {

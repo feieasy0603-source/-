@@ -5,7 +5,7 @@ import { AdminApp } from './AdminApp'
 import { PortalApp, type PortalInitialData } from './PortalApp'
 
 const portalData: PortalInitialData = {
-  domains: [{ id: 'domain-1', name: 'example.com', status: 'available', monthlyPrice: 6, yearlyPrice: 60 }],
+  domains: [{ id: 'domain-1', name: 'example.com', status: 'available', monthlyPrice: 6, yearlyPrice: 60, rootMonthlyPrice: 29, rootYearlyPrice: 299 }],
   orders: [],
   namespaces: [],
   grants: [],

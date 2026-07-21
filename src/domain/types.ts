@@ -103,11 +103,11 @@ export interface PlatformState {
   lastSyncAt: string
 }
 
-export interface PortalDomain { id: string; name: string; status: string; monthlyPrice: number; yearlyPrice: number }
+export interface PortalDomain { id: string; name: string; status: string; monthlyPrice: number; yearlyPrice: number; rootMonthlyPrice: number; rootYearlyPrice: number }
 export interface PortalOrder { id: string; number: string; serviceName: string; cycle: BillingCycle; amount: number; status: OrderStatus; paymentMethod?: 'alipay' | 'offline'; paymentStatus?: 'unpaid' | 'pending' | 'paid' | 'failed' | 'refunded'; reservationExpiresAt?: string; paymentProof?: string; createdAt?: string }
 export interface PortalNamespace { id: string; domainId: string; prefix: string; fqdn: string; status: string; expiresAt?: string; autoRenew: boolean }
 export interface PortalRecord { id: string; type: DnsRecordType; host: string; value: string; ttl: number; priority?: number; enabled?: boolean; updatedAt?: string }
-export interface RootGrant { id: string; domainId?: string; domainName: string; customerId?: string; customerName?: string; status: 'requested' | 'active' | 'rejected' | 'suspended' | 'revoked'; useCase: string; contact: string; createdAt?: string; reviewedAt?: string }
+export interface RootGrant { id: string; domainId?: string; domainName: string; customerId?: string; customerName?: string; status: 'requested' | 'approved' | 'active' | 'rejected' | 'suspended' | 'revoked'; useCase: string; contact: string; cycle?: BillingCycle; paymentMethod?: 'alipay' | 'offline'; createdAt?: string; reviewedAt?: string }
 
 export type SyncedDomain = Pick<DomainAsset, 'remoteId' | 'name'>
 

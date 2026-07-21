@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { approveRootGrant, mapNamespaceHost, normalizeNamespace, releaseExpiredReservations, requestRootGrant, reserveNamespace, type NamespaceState, type RootGrantState } from './namespace-rules.js'
+import { activateRootGrantAfterPayment, approveRootGrant, mapNamespaceHost, normalizeNamespace, releaseExpiredReservations, requestRootGrant, reserveNamespace, type NamespaceState, type RootGrantState } from './namespace-rules.js'
 
 function expectCode(action: () => unknown, code: string) {
   try { action(); throw new Error('Expected action to throw') }
@@ -36,7 +36,8 @@ describe('root-domain grant rules', () => {
   it('keeps an approved main domain exclusive to one customer', () => {
     const state: RootGrantState = new Map()
     const first = requestRootGrant(state, 'domain-1', 1, '企业官网', 'customer@example.com')
-    expect(approveRootGrant(state, first.id, 9).status).toBe('active')
+    expect(approveRootGrant(state, first.id, 9).status).toBe('approved')
+    expect(activateRootGrantAfterPayment(state, first.id).status).toBe('active')
     expectCode(() => requestRootGrant(state, 'domain-1', 2, '新项目', 'other@example.com'), 'ROOT_DOMAIN_OCCUPIED')
   })
 })

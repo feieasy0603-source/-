@@ -1,6 +1,6 @@
 export interface NamespaceReservation { domainId: string; prefix: string; customerId: number; status: 'reserved' | 'active' | 'released'; reservedUntil: Date }
 export type NamespaceState = Map<string, NamespaceReservation>
-export interface RootGrant { id: string; domainId: string; customerId: number; useCase: string; contact: string; status: 'requested' | 'active' | 'rejected' | 'suspended' | 'revoked'; reviewedBy?: number }
+export interface RootGrant { id: string; domainId: string; customerId: number; useCase: string; contact: string; status: 'requested' | 'approved' | 'active' | 'rejected' | 'suspended' | 'revoked'; reviewedBy?: number }
 export type RootGrantState = Map<string, RootGrant>
 
 export class NamespaceRuleError extends Error {
@@ -53,7 +53,7 @@ export function mapNamespaceHost(prefixInput: string, hostInput: string, rootDom
 }
 
 export function requestRootGrant(state: RootGrantState, domainId: string, customerId: number, useCase: string, contact: string): RootGrant {
-  const occupied = [...state.values()].find(grant => grant.domainId === domainId && ['requested', 'active', 'suspended'].includes(grant.status))
+  const occupied = [...state.values()].find(grant => grant.domainId === domainId && ['requested', 'approved', 'active', 'suspended'].includes(grant.status))
   if (occupied) throw new NamespaceRuleError('ROOT_DOMAIN_OCCUPIED', '该主域名已有授权或正在审批')
   if (!useCase.trim() || !contact.trim()) throw new NamespaceRuleError('INVALID_GRANT_REQUEST', '请填写用途和联系人')
   const grant: RootGrant = { id: `grant-${randomUUID()}`, domainId, customerId, useCase: useCase.trim(), contact: contact.trim(), status: 'requested' }
@@ -66,8 +66,15 @@ export function approveRootGrant(state: RootGrantState, grantId: string, adminId
   if (!grant || grant.status !== 'requested') throw new NamespaceRuleError('GRANT_NOT_REVIEWABLE', '授权申请不存在或不可审批')
   const occupied = [...state.values()].find(item => item.id !== grant.id && item.domainId === grant.domainId && item.status === 'active')
   if (occupied) throw new NamespaceRuleError('ROOT_DOMAIN_OCCUPIED', '该主域名已授权')
-  grant.status = 'active'
+  grant.status = 'approved'
   grant.reviewedBy = adminId
+  return grant
+}
+
+export function activateRootGrantAfterPayment(state: RootGrantState, grantId: string): RootGrant {
+  const grant = state.get(grantId)
+  if (!grant || grant.status !== 'approved') throw new NamespaceRuleError('GRANT_NOT_PAYABLE', '主域名授权尚未批准或已生效')
+  grant.status = 'active'
   return grant
 }
 import { randomUUID } from 'node:crypto'

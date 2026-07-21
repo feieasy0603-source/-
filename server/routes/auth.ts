@@ -68,7 +68,7 @@ export function authRoutes(options: AuthOptions): Router {
 
 function portalError(error: unknown, response: Response, next: NextFunction): void {
   if (!(error instanceof UserAuthError)) return next(error)
-  const status = error.code === 'EMAIL_TAKEN' ? 409 : error.code === 'INVALID_CREDENTIALS' ? 401 : error.code === 'ACCOUNT_DISABLED' ? 403 : 400
+  const status = error.code === 'DATABASE_UNAVAILABLE' ? 503 : error.code === 'EMAIL_TAKEN' ? 409 : error.code === 'INVALID_CREDENTIALS' ? 401 : error.code === 'ACCOUNT_DISABLED' ? 403 : 400
   response.status(status).json({ error: { code: error.code, message: error.message } })
 }
 

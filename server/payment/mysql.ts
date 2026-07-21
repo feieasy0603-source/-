@@ -11,11 +11,12 @@ export class MySqlPaymentRepository implements PaymentRepository {
       await connection.beginTransaction()
       const [duplicate] = await connection.query<RowDataPacket[]>('SELECT id FROM payment_transactions WHERE provider_trade_no=? LIMIT 1', [tradeNumber])
       if (duplicate[0]) { await connection.rollback(); return { applied: false, reason: 'duplicate' } }
-      const [orders] = await connection.query<PayableOrder[]>('SELECT id, number, customer_id, domain_id, namespace_id, service_name, plan_kind, cycle, amount, status FROM orders WHERE number=? LIMIT 1 FOR UPDATE', [orderNumber]); const order = orders[0]
+      const [orders] = await connection.query<PayableOrder[]>('SELECT id, number, customer_id, domain_id, namespace_id, service_name, plan_kind, cycle, amount, status, reservation_expires_at FROM orders WHERE number=? LIMIT 1 FOR UPDATE', [orderNumber]); const order = orders[0]
       if (!order) { await connection.rollback(); return { applied: false, reason: 'order_not_found' } }
       if (Math.abs(Number(order.amount) - amount) > 0.001) { await connection.rollback(); return { applied: false, reason: 'amount_mismatch' } }
       if (order.status === 'active') { await connection.rollback(); return { applied: false, reason: 'order_already_paid' } }
       if (order.status !== 'pending') { await connection.rollback(); return { applied: false, reason: 'order_not_payable' } }
+      if (order.namespace_id && order.reservation_expires_at && new Date(order.reservation_expires_at).getTime() <= Date.now()) { await connection.rollback(); return { applied: false, reason: 'order_expired' } }
       await connection.query("INSERT INTO payment_transactions (public_id, order_id, provider, provider_trade_no, status, amount, raw_payload, paid_at) VALUES (?, ?, 'alipay', ?, 'success', ?, ?, UTC_TIMESTAMP(6))", [`payment-${randomUUID()}`, order.id, tradeNumber, amount, JSON.stringify(payload)])
       await activatePaidOrder(connection, order)
       await connection.query("INSERT INTO activities (type, title, detail) VALUES ('payment', '支付宝支付已确认', ?)", [`${order.number} · ¥${amount}`])
