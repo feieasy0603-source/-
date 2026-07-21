@@ -2,6 +2,7 @@ import request from 'supertest'
 import { describe, expect, it } from 'vitest'
 import type { Pool } from 'mysql2/promise'
 import { createApp } from './app.js'
+import type { DnsProvider } from './provider.js'
 
 describe('API boundary', () => {
   it('returns a consistent unauthorized response', async () => {
@@ -56,5 +57,35 @@ describe('API boundary', () => {
       .patch('/api/portal/domains/namespaces/namespace-1/renewal').set('Cookie', 'chengyu_portal_session=portal-token').send({ enabled: false })
     expect(response.status).toBe(200)
     expect(queries.some(sql => sql.startsWith('UPDATE subscriptions'))).toBe(true)
+  })
+
+  it('marks Aliyun domains missing from a complete sync snapshot as errors', async () => {
+    const connectionQueries: Array<{ sql: string; values?: unknown[] }> = []
+    const connection = {
+      beginTransaction: async () => undefined,
+      commit: async () => undefined,
+      rollback: async () => undefined,
+      release: () => undefined,
+      query: async (sql: string, values?: unknown[]) => {
+        connectionQueries.push({ sql, values })
+        if (sql.includes('SELECT id FROM domain_sources')) return [[{ id: 7 }], []]
+        return [[], []]
+      },
+    }
+    const db = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        return [[], []]
+      },
+      getConnection: async () => connection,
+    } as unknown as Pool
+    const dnsProvider = { listZones: async () => [{ remoteId: 'zone-current', name: 'current.example' }] } as unknown as DnsProvider
+    const app = createApp({ db, dnsProvider, config: { port: 4173, mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+
+    const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    const staleUpdate = connectionQueries.find(item => item.sql.includes("SET status='error'") && item.sql.includes('remote_id NOT IN'))
+    expect(staleUpdate?.values).toEqual([7, 'zone-current'])
   })
 })

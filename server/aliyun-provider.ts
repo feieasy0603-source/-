@@ -29,20 +29,30 @@ export class AliyunDnsProvider implements DnsProvider {
     const params: Record<string, string> = { Format: 'JSON', Version: '2015-01-09', AccessKeyId: this.accessKeyId, SignatureMethod: 'HMAC-SHA1', SignatureVersion: '1.0', SignatureNonce: randomBytes(16).toString('hex'), Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), Action: action, ...actionParams }
     params.Signature = signature('POST', params, this.accessKeySecret)
     const body = new URLSearchParams(params)
-    const response = await this.fetcher(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })
+    const response = await this.fetcher(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(10_000) })
     const json = await response.json() as AliyunResponse
     if (!response.ok || json.Code) throw new ApiError(502, 'PROVIDER_ERROR', json.Message || `Aliyun API ${response.status}`)
     return json
   }
 
   async listZones(): Promise<RemoteZone[]> {
-    const response = await this.request('DescribeDomains', { PageNumber: '1', PageSize: '100' })
-    return (response.Domains?.Domain ?? []).map(zone => ({ remoteId: zone.DomainId, name: zone.DomainName }))
+    const zones: RemoteZone[] = []
+    for (let page = 1; ; page += 1) {
+      const response = await this.request('DescribeDomains', { PageNumber: String(page), PageSize: '100' })
+      const batch = response.Domains?.Domain ?? []
+      zones.push(...batch.map(zone => ({ remoteId: zone.DomainId, name: zone.DomainName })))
+      if (batch.length < 100) return zones
+    }
   }
 
   async listRecords(zone: RemoteZone): Promise<RemoteRecord[]> {
-    const response = await this.request('DescribeDomainRecords', { DomainName: zone.name, PageNumber: '1', PageSize: '500' })
-    return (response.DomainRecords?.Record ?? []).map(record => ({ remoteId: record.RecordId, host: record.RR, type: record.Type, value: record.Value, ttl: record.TTL, priority: record.Priority }))
+    const records: RemoteRecord[] = []
+    for (let page = 1; ; page += 1) {
+      const response = await this.request('DescribeDomainRecords', { DomainName: zone.name, PageNumber: String(page), PageSize: '500' })
+      const batch = response.DomainRecords?.Record ?? []
+      records.push(...batch.map(record => ({ remoteId: record.RecordId, host: record.RR, type: record.Type, value: record.Value, ttl: record.TTL, priority: record.Priority })))
+      if (batch.length < 500) return records
+    }
   }
 
   async createRecord(zone: RemoteZone, record: RecordPayload): Promise<RemoteRecord> {
