@@ -10,6 +10,9 @@ import { dnsRoutes } from './routes/dns.js'
 import { platformRoutes } from './routes/platform.js'
 import { portalDomainRoutes } from './routes/portal-domains.js'
 import { adminGrantRoutes, portalGrantRoutes } from './routes/grants.js'
+import { AlipayProvider } from './payment/alipay.js'
+import { publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
+import { enqueueNotification } from './notifications/mailer.js'
 
 export interface AppOptions {
   db: Pool | null
@@ -22,12 +25,17 @@ export function createApp(options: AppOptions): Express {
   app.disable('x-powered-by')
   app.use(helmet())
   app.use(express.json({ limit: '1mb' }))
+  app.use(express.urlencoded({ extended: false, limit: '1mb' }))
   app.get('/api/health', (_request, response) => response.json({ ok: true }))
   app.use('/api/auth', authRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret }))
-  app.use('/api/portal/auth', portalAuthRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret }))
+  app.use('/api/portal/auth', portalAuthRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret, sendVerificationCode: async (email, purpose, code) => { if (options.db) await enqueueNotification(options.db, email, purpose, { code }) } }))
   app.get('/api/portal/me', requireUser(options.db, config.sessionSecret), (request: Request & { userId?: number; customerId?: number }, response: Response) => response.json({ user: { id: request.userId, customerId: request.customerId } }))
   app.get('/api/me', requireAdmin(options.db, config.sessionSecret), (request: Request & { adminId?: number }, response: Response) => response.json({ user: { id: request.adminId } }))
   const provider = new AliyunDnsProvider(config.aliyunAccessKeyId, config.aliyunAccessKeySecret)
+  const baseUrl = (config.publicBaseUrl ?? `http://127.0.0.1:${config.port}`).replace(/\/$/, '')
+  const alipay = config.alipayAppId && config.alipayPrivateKey && config.alipayPublicKey ? new AlipayProvider({ appId: config.alipayAppId, privateKey: config.alipayPrivateKey, alipayPublicKey: config.alipayPublicKey, gateway: config.alipayGateway ?? 'https://openapi.alipay.com/gateway.do', notifyUrl: `${baseUrl}/api/payments/alipay/callback`, returnUrl: `${baseUrl}/portal.html` }) : null
+  app.use('/api/payments', publicPaymentRoutes(options.db, alipay))
+  app.use('/api/portal/payments', requireUser(options.db, config.sessionSecret), portalPaymentRoutes(options.db, alipay))
   app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, provider))
   app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, provider))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db, provider))

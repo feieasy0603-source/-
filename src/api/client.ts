@@ -42,6 +42,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     portalCreateOrder: (domainId: string, prefix: string, cycle: BillingCycle, paymentMethod: 'alipay' | 'offline') => request<{ order: PortalOrder & { namespaceId: string; expiresInSeconds: number } }>('/api/portal/domains/orders', { method: 'POST', body: JSON.stringify({ domainId, prefix, cycle, paymentMethod }) }),
     portalOrders: () => request<PortalOrder[]>('/api/portal/domains/orders/mine'),
     portalSubmitOfflineProof: (orderId: string, proof: string) => request(`/api/portal/domains/orders/${encodeURIComponent(orderId)}/offline-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
+    portalCreateAlipayPayment: (orderId: string) => request<{ paymentUrl: string }>(`/api/portal/payments/alipay/${encodeURIComponent(orderId)}`, { method: 'POST' }),
     portalNamespaces: () => request<PortalNamespace[]>('/api/portal/domains/namespaces/mine'),
     portalNamespaceRecords: (namespaceId: string) => request<{ namespace: { id: string; fqdn: string }; records: PortalRecord[] }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records`),
     portalCreateRecord: (namespaceId: string, record: DnsRecordInput) => request<{ record: PortalRecord }>(`/api/portal/domains/namespaces/${encodeURIComponent(namespaceId)}/records`, { method: 'POST', body: JSON.stringify(record) }),

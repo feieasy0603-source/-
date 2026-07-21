@@ -4,6 +4,8 @@ import express from 'express'
 import { createApp } from './app.js'
 import { assertDatabaseConfig, loadConfig } from './config.js'
 import { createDbPool } from './db.js'
+import { createSmtpSender } from './notifications/mailer.js'
+import { runMaintenanceJobs } from './jobs.js'
 
 const config = loadConfig()
 assertDatabaseConfig(config)
@@ -15,8 +17,14 @@ if (existsSync(staticDir)) {
   app.get(/^(?!\/api).*/, (_request, response) => response.sendFile(resolve(staticDir, 'index.html')))
 }
 const server = app.listen(config.port, () => console.log(`Chengyu DNS listening on http://127.0.0.1:${config.port}`))
+const sender = createSmtpSender(config)
+const maintenance = () => runMaintenanceJobs(db, sender).catch(error => console.error('Maintenance job failed', error))
+void maintenance()
+const maintenanceTimer = setInterval(maintenance, 60_000)
+maintenanceTimer.unref()
 
 async function shutdown() {
+  clearInterval(maintenanceTimer)
   server.close()
   await db.end()
 }

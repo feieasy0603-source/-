@@ -29,6 +29,16 @@ ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=replace-with-a-strong-initial-password
 ALIYUN_ACCESS_KEY_ID=your-access-key-id
 ALIYUN_ACCESS_KEY_SECRET=your-access-key-secret
+PUBLIC_BASE_URL=https://dns.example.com
+ALIPAY_APP_ID=your-app-id
+ALIPAY_PRIVATE_KEY=your-pkcs8-private-key
+ALIPAY_PUBLIC_KEY=alipay-public-key
+ALIPAY_GATEWAY=https://openapi.alipay.com/gateway.do
+SMTP_HOST=smtp.example.com
+SMTP_PORT=465
+SMTP_USER=dns@example.com
+SMTP_PASSWORD=replace-with-smtp-password
+SMTP_FROM=澄域 DNS <dns@example.com>
 ```
 
 可使用以下命令生成 `SESSION_SECRET`：
@@ -38,6 +48,8 @@ openssl rand -hex 32
 ```
 
 阿里云 RAM 用户只授予云解析所需操作：`DescribeDomains`、`DescribeDomainRecords`、`AddDomainRecord`、`UpdateDomainRecord` 和 `DeleteDomainRecord`。不要使用主账号 AccessKey。
+
+支付宝应用使用电脑网站支付 RSA2 密钥。异步通知地址由 `PUBLIC_BASE_URL` 自动生成：`/api/payments/alipay/callback`。该地址必须从公网 HTTPS 可访问，反向代理不得缓存、改写请求体或拦截支付宝 POST；服务验签并按支付宝交易号幂等处理。`.env` 中多行密钥可写成包含 `\n` 的单行值。
 
 ## 初始化与启动
 
@@ -79,6 +91,8 @@ server {
     }
 }
 ```
+
+独立入口：客户门户为 `/` 或 `/portal.html`，运营管理端为 `/admin.html`。生产环境建议用两个域名分别反向代理，并将管理端域名限制为内部网络访问。
 
 生产环境必须通过 HTTPS 访问，否则浏览器不会发送 Secure 会话 Cookie。
 
