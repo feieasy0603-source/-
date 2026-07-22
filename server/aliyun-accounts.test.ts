@@ -5,6 +5,7 @@ import {
   FixedDnsProviderResolver,
   MySqlAliyunAccountRepository,
   MySqlDnsProviderResolver,
+  withSourceOperationLock,
 } from './aliyun-accounts.js'
 import { CredentialVault } from './credential-vault.js'
 import type { DnsProvider } from './provider.js'
@@ -31,6 +32,7 @@ function resolverDb(source: { id?: number; provider?: string; status?: string } 
       queries.push(sql)
       if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
       if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
+      if (sql.includes('SELECT source_id FROM domains')) return [[{ source_id: source.id ?? 7 }], []]
       return [[{
         id: source.id ?? 7,
         provider: source.provider ?? 'aliyun',
@@ -89,6 +91,50 @@ describe('Aliyun account repository', () => {
 })
 
 describe('DNS provider resolver', () => {
+  it.each([
+    ['zero', [{ released: 0 }]],
+    ['NULL', [{ released: null }]],
+    ['missing row', []],
+  ])('destroys the connection when RELEASE_LOCK returns %s', async (_label, releaseRows) => {
+    const events: string[] = []
+    const connection = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) { events.push('get-lock'); return [[{ acquired: 1 }], []] }
+        events.push('release-lock')
+        return [releaseRows, []]
+      }),
+      destroy: vi.fn(() => { events.push('destroy') }),
+      release: vi.fn(() => { events.push('pool-release') }),
+    }
+    const db = { getConnection: vi.fn(async () => connection) } as unknown as Pool
+
+    await withSourceOperationLock(db, 7, async () => { events.push('work') })
+
+    expect(events).toEqual(['get-lock', 'work', 'release-lock', 'destroy'])
+    expect(connection.destroy).toHaveBeenCalledOnce()
+    expect(connection.release).not.toHaveBeenCalled()
+  })
+
+  it('destroys the connection when RELEASE_LOCK throws', async () => {
+    const events: string[] = []
+    const connection = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) { events.push('get-lock'); return [[{ acquired: 1 }], []] }
+        events.push('release-lock')
+        throw new Error('release failed')
+      }),
+      destroy: vi.fn(() => { events.push('destroy') }),
+      release: vi.fn(() => { events.push('pool-release') }),
+    }
+    const db = { getConnection: vi.fn(async () => connection) } as unknown as Pool
+
+    await withSourceOperationLock(db, 7, async () => { events.push('work') })
+
+    expect(events).toEqual(['get-lock', 'work', 'release-lock', 'destroy'])
+    expect(connection.destroy).toHaveBeenCalledOnce()
+    expect(connection.release).not.toHaveBeenCalled()
+  })
+
   it('resolves a provider using the target domain source credentials', async () => {
     const { db, connection, queries } = resolverDb()
     const resolvedProvider = provider()
@@ -101,6 +147,76 @@ describe('DNS provider resolver', () => {
     expect(factory).toHaveBeenCalledWith('LTAI-account-a', 'secret-a')
     expect(queries.findIndex(sql => sql.includes('GET_LOCK'))).toBeLessThan(queries.findIndex(sql => sql.includes('FROM domain_sources')))
     expect(connection.release).toHaveBeenCalledOnce()
+  })
+
+  it('retries with the current source when a domain is reassigned before locking', async () => {
+    const sourceA = vault.encrypt({ accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' })
+    const sourceB = vault.encrypt({ accessKeyId: 'LTAI-account-b', accessKeySecret: 'secret-b' })
+    const events: string[] = []
+    const connection = (lockedSourceId: number, currentSourceId: number, stored = sourceB) => ({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) { events.push(`lock-${lockedSourceId}`); return [[{ acquired: 1 }], []] }
+        if (sql.includes('FROM domain_sources')) return [[{
+          id: currentSourceId, provider: 'aliyun', status: 'connected', key_id: stored.keyId,
+          ciphertext: stored.ciphertext, iv: stored.iv, auth_tag: stored.authTag,
+        }], []]
+        if (sql.includes('FROM domains')) { events.push(`domain-${currentSourceId}`); return [[{ source_id: currentSourceId }], []] }
+        events.push(`release-${lockedSourceId}`)
+        return [[{ released: 1 }], []]
+      }),
+      destroy: vi.fn(),
+      release: vi.fn(() => events.push(`pool-release-${lockedSourceId}`)),
+    })
+    const first = connection(7, 8, sourceA)
+    const second = connection(8, 8)
+    const db = {
+      query: vi.fn(async () => [[{ source_id: 7 }], []]),
+      getConnection: vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second),
+    } as unknown as Pool
+    const providers = new Map([
+      ['LTAI-account-a', provider()],
+      ['LTAI-account-b', provider()],
+    ])
+    const factory = vi.fn((id: string) => providers.get(id)!)
+    const work = vi.fn(async () => undefined)
+
+    await new MySqlDnsProviderResolver(db, vault, factory).withDomainProvider(42, work)
+
+    expect(events).toEqual(['lock-7', 'domain-8', 'release-7', 'pool-release-7', 'lock-8', 'domain-8', 'release-8', 'pool-release-8'])
+    expect(factory).toHaveBeenCalledOnce()
+    expect(factory).toHaveBeenCalledWith('LTAI-account-b', 'secret-b')
+    expect(work).toHaveBeenCalledWith(providers.get('LTAI-account-b'))
+  })
+
+  it('stops retrying when a domain source keeps changing', async () => {
+    const releases: number[] = []
+    const connections = [
+      [7, 8],
+      [8, 9],
+      [9, 10],
+    ].map(([locked, current]) => ({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
+        if (sql.includes('FROM domains')) return [[{ source_id: current }], []]
+        return [[{ released: 1 }], []]
+      }),
+      destroy: vi.fn(),
+      release: vi.fn(() => releases.push(locked)),
+    }))
+    const db = {
+      query: vi.fn(async () => [[{ source_id: 7 }], []]),
+      getConnection: vi.fn()
+        .mockResolvedValueOnce(connections[0])
+        .mockResolvedValueOnce(connections[1])
+        .mockResolvedValueOnce(connections[2]),
+    } as unknown as Pool
+    const work = vi.fn(async () => undefined)
+
+    await expect(new MySqlDnsProviderResolver(db, vault, () => provider()).withDomainProvider(42, work))
+      .rejects.toMatchObject({ status: 409, code: 'DOMAIN_SOURCE_CHANGED' })
+
+    expect(work).not.toHaveBeenCalled()
+    expect(releases).toEqual([7, 8, 9])
   })
 
   it.each([

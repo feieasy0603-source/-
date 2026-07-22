@@ -14,7 +14,8 @@ import { publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
 import { enqueueNotification } from './notifications/mailer.js'
 import { AliyunDnsProvider } from './aliyun-provider.js'
 import { CredentialVault } from './credential-vault.js'
-import { FixedDnsProviderResolver, MySqlDnsProviderResolver } from './aliyun-accounts.js'
+import { FixedDnsProviderResolver, MySqlAliyunAccountRepository, MySqlDnsProviderResolver } from './aliyun-accounts.js'
+import { domainSourceRoutes } from './routes/domain-sources.js'
 
 const unavailableProvider: DnsProvider = {
   listZones: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
@@ -42,11 +43,13 @@ export function createApp(options: AppOptions): Express {
   app.use(helmet())
   app.use(express.json({ limit: '1mb' }))
   app.use(express.urlencoded({ extended: false, limit: '1mb' }))
+  const vault = new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)
   const aliyunProviderFactory = options.aliyunProviderFactory ?? ((id: string, secret: string) => new AliyunDnsProvider(id, secret))
   const providerResolver = options.providerResolver
     ?? (options.dnsProvider
       ? new FixedDnsProviderResolver(options.dnsProvider)
-      : new MySqlDnsProviderResolver(options.db as Pool, new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId), aliyunProviderFactory))
+      : new MySqlDnsProviderResolver(options.db as Pool, vault, aliyunProviderFactory))
+  const aliyunAccounts = new MySqlAliyunAccountRepository(options.db as Pool, vault)
   app.locals.providerResolver = providerResolver
   app.locals.aliyunProviderFactory = aliyunProviderFactory
   app.get('/api/health', (_request, response) => response.json({ ok: true }))
@@ -61,6 +64,7 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/portal/payments', requireUser(options.db, config.sessionSecret), portalPaymentRoutes(options.db, alipay))
   app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, provider))
   app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, provider))
+  app.use('/api/domain-sources/aliyun', requireAdmin(options.db, config.sessionSecret), domainSourceRoutes({ db: options.db, repository: aliyunAccounts, vault, providerFactory: aliyunProviderFactory, providers: providerResolver }))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db, provider))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminGrantRoutes(options.db))
   app.use('/api/my', requireAdmin(options.db, config.sessionSecret), customerRoutes(options.db))
