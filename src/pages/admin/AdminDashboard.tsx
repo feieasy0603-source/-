@@ -38,7 +38,6 @@ export function AdminDashboard({ state, onNavigate }: { state: PlatformState; on
       </section>
     </div>
 
-    <section className="sync-band"><div className="sync-band__identity"><span><Cloud size={22} /></span><div><strong>阿里云云解析</strong><p>统一账号域名池 · 上次同步 {state.lastSyncAt}</p></div></div><div className="sync-band__stats"><span><strong>{state.domains.length}</strong>域名总数</span><span><strong>{state.domains.filter(item => item.status === 'available').length}</strong>可分配</span><span><strong>{state.domains.reduce((sum, item) => sum + item.recordCount, 0)}</strong>解析记录</span></div><Button onClick={() => onNavigate('domains')}>管理域名池</Button></section>
+    <section className="sync-band"><div className="sync-band__identity"><span><Cloud size={22} /></span><div><strong>阿里云云解析</strong><p>多账号域名来源 · 上次同步 {state.lastSyncAt}</p></div></div><div className="sync-band__stats"><span><strong>{state.domains.length}</strong>域名总数</span><span><strong>{state.domains.filter(item => item.status === 'available').length}</strong>可分配</span><span><strong>{state.domains.reduce((sum, item) => sum + item.recordCount, 0)}</strong>解析记录</span></div><Button onClick={() => onNavigate('domains')}>管理域名池</Button></section>
   </div>
 }
-

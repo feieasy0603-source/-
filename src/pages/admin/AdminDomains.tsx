@@ -1,21 +1,186 @@
-import { CirclePlus, CloudDownload, ExternalLink, MoreHorizontal, RefreshCw, Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import type { PlatformState } from '../../domain/types'
-import { parseDomainList } from '../../domain/rules'
+import { CirclePlus, CloudDownload, ExternalLink, MoreHorizontal, Pencil, Power, PowerOff, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AliyunAccount, AliyunZoneChoice, ImportDomainsResult, PlatformState } from '../../domain/types'
 import { Badge, Button, EmptyState, Field, Modal } from '../../components/Ui'
+import { acceptsZoneResponse, formatImportIssues } from './accountSelection'
 
-export function AdminDomains({ state, syncing, onSync, onAddManual, onOpenDns }: { state: PlatformState; syncing: boolean; onSync: () => void; onAddManual: (domains: string[]) => Promise<void>; onOpenDns: (domainId: string) => void }) {
+export const IMPORT_PAGE_SIZE = 25
+
+export interface AccountDraft {
+  name: string
+  accessKeyId: string
+  accessKeySecret: string
+}
+
+const emptyDraft: AccountDraft = { name: '', accessKeyId: '', accessKeySecret: '' }
+
+export function isSelectableZone(zone: AliyunZoneChoice) {
+  return zone.state === 'eligible' || zone.state === 'legacy'
+}
+
+export function pagedZoneChoices(zones: AliyunZoneChoice[], query: string, page: number) {
+  const normalized = query.trim().toLowerCase()
+  const filtered = normalized ? zones.filter(zone => `${zone.name} ${zone.remoteId}`.toLowerCase().includes(normalized)) : zones
+  const totalPages = Math.max(1, Math.ceil(filtered.length / IMPORT_PAGE_SIZE))
+  const currentPage = Math.min(Math.max(page, 1), totalPages)
+  return { rows: filtered.slice((currentPage - 1) * IMPORT_PAGE_SIZE, currentPage * IMPORT_PAGE_SIZE), total: filtered.length, totalPages, currentPage }
+}
+
+export function toggleSelectablePage(selected: Set<string>, rows: AliyunZoneChoice[], checked: boolean) {
+  const next = new Set(selected)
+  for (const zone of rows) if (isSelectableZone(zone)) checked ? next.add(zone.remoteId) : next.delete(zone.remoteId)
+  return next
+}
+
+interface AdminDomainsProps {
+  state: PlatformState
+  accounts: AliyunAccount[]
+  onOpenDns: (domainId: string) => void
+  onSaveAccount: (account: AliyunAccount | null, draft: AccountDraft) => Promise<void>
+  onTestAccount: (account: AliyunAccount) => Promise<void>
+  onSetAccountStatus: (account: AliyunAccount, status: 'connected' | 'disabled') => Promise<void>
+  onDeleteAccount: (account: AliyunAccount) => Promise<void>
+  onSyncAccount: (account: AliyunAccount) => Promise<void>
+  onLoadZones: (account: AliyunAccount) => Promise<AliyunZoneChoice[]>
+  onImportDomains: (account: AliyunAccount, remoteIds: string[]) => Promise<ImportDomainsResult>
+}
+
+export function AdminDomains(props: AdminDomainsProps) {
+  const { state, accounts, onOpenDns } = props
+  const [tab, setTab] = useState<'pool' | 'accounts'>('pool')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
-  const [adding, setAdding] = useState(false)
-  const [manualInput, setManualInput] = useState('')
-  const [manualError, setManualError] = useState('')
-  const rows = useMemo(() => state.domains.filter(domain => (filter === 'all' || domain.status === filter) && domain.name.includes(query.trim())), [state.domains, query, filter])
+  const [editorAccount, setEditorAccount] = useState<AliyunAccount | null | undefined>()
+  const [importAccount, setImportAccount] = useState<AliyunAccount | null>(null)
+  const [zones, setZones] = useState<AliyunZoneChoice[]>([])
+  const [zonesLoading, setZonesLoading] = useState(false)
+  const [zonesError, setZonesError] = useState('')
+  const zoneRequestToken = useRef(0)
+  const [busyAction, setBusyAction] = useState('')
+  const [actionError, setActionError] = useState('')
+  const rows = useMemo(() => state.domains.filter(domain => (filter === 'all' || domain.status === filter) && domain.name.toLowerCase().includes(query.trim().toLowerCase())), [state.domains, query, filter])
   const customer = (id?: string) => state.customers.find(item => item.id === id)
-  return <section className="panel table-panel">
-    <div className="provider-banner"><div className="provider-banner__mark"><CloudDownload size={24} /></div><div><strong>域名来源</strong><p>统一阿里云账号自动同步，也可以手动批量添加域名。</p></div><div className="provider-banner__meta"><span>上次同步</span><strong>{state.lastSyncAt}</strong></div><div className="provider-banner__actions"><Button icon={<CirclePlus size={16} />} onClick={() => setAdding(true)}>添加域名</Button><Button variant="primary" loading={syncing} icon={<RefreshCw size={16} />} onClick={onSync}>{syncing ? '正在同步' : '同步阿里云'}</Button></div></div>
-    <div className="table-toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索域名" aria-label="搜索域名" /></div><div className="filter-tabs">{[['all', '全部'], ['available', '可分配'], ['assigned', '已分配'], ['error', '异常']].map(([id, label]) => <button key={id} onClick={() => setFilter(id)} className={filter === id ? 'is-active' : ''}>{label}<span>{id === 'all' ? state.domains.length : state.domains.filter(item => item.status === id).length}</span></button>)}</div></div>
-    {rows.length ? <div className="table-scroll"><table><thead><tr><th>域名</th><th>远端 ID</th><th>分配客户</th><th>解析记录</th><th>状态</th><th>最近同步</th><th aria-label="操作" /></tr></thead><tbody>{rows.map(domain => <tr key={domain.id}><td data-label="域名"><button className="domain-link" onClick={() => onOpenDns(domain.id)}>{domain.name}<ExternalLink size={13} /></button></td><td data-label="远端 ID"><code>{domain.remoteId}</code></td><td data-label="分配客户">{customer(domain.customerId)?.company ?? '未分配'}</td><td data-label="解析记录">{domain.recordCount} 条</td><td data-label="状态"><Badge value={domain.status} /></td><td data-label="最近同步">{domain.syncedAt}</td><td className="table-action"><button className="icon-button" title="更多操作" aria-label={`管理 ${domain.name}`}><MoreHorizontal size={17} /></button></td></tr>)}</tbody></table></div> : <EmptyState title="没有匹配的域名" description="调整搜索词或状态筛选后重试。" />}
-    {adding && <Modal title="手动添加域名" description="每行一个域名，或使用逗号分隔；每次最多添加 100 个。" onClose={() => setAdding(false)} footer={<><Button onClick={() => setAdding(false)}>取消</Button><Button variant="primary" onClick={async () => { const parsed = parseDomainList(manualInput); if (parsed.invalid.length || !parsed.domains.length) { setManualError(parsed.invalid.length ? `无效域名：${parsed.invalid.join('、')}` : '请输入至少一个有效域名'); return } await onAddManual(parsed.domains); setAdding(false); setManualInput(''); setManualError('') }}>确认添加</Button></>}><Field label="域名列表" error={manualError}><textarea rows={6} value={manualInput} onChange={event => { setManualInput(event.target.value); setManualError('') }} placeholder={'example.cn\napi.example.com'} /></Field></Modal>}
-  </section>
+
+  async function run(key: string, work: () => Promise<void>) {
+    setBusyAction(key)
+    setActionError('')
+    try { await work() }
+    catch (error) { setActionError(error instanceof Error ? error.message : '账号操作失败') }
+    finally { setBusyAction('') }
+  }
+
+  async function openImport(account: AliyunAccount) {
+    const requestToken = ++zoneRequestToken.current
+    setImportAccount(account)
+    setZones([])
+    setZonesError('')
+    setZonesLoading(true)
+    try {
+      const nextZones = await props.onLoadZones(account)
+      if (acceptsZoneResponse(requestToken, zoneRequestToken.current)) setZones(nextZones)
+    } catch (error) {
+      if (acceptsZoneResponse(requestToken, zoneRequestToken.current)) setZonesError(error instanceof Error ? error.message : '域名列表加载失败')
+    } finally {
+      if (acceptsZoneResponse(requestToken, zoneRequestToken.current)) setZonesLoading(false)
+    }
+  }
+
+  function closeImport() {
+    zoneRequestToken.current += 1
+    setImportAccount(null)
+    setZonesLoading(false)
+  }
+
+  return <div className="domain-assets">
+    <div className="asset-tabs" role="tablist" aria-label="域名资产视图">
+      <button role="tab" aria-selected={tab === 'pool'} className={tab === 'pool' ? 'is-active' : ''} onClick={() => setTab('pool')}>域名池 <span>{state.domains.length}</span></button>
+      <button role="tab" aria-selected={tab === 'accounts'} className={tab === 'accounts' ? 'is-active' : ''} onClick={() => setTab('accounts')}>阿里云账号 <span>{accounts.length}</span></button>
+    </div>
+
+    {tab === 'pool' ? <section className="panel table-panel" role="tabpanel">
+      <div className="provider-banner"><div className="provider-banner__mark"><CloudDownload size={24} /></div><div><strong>多账号域名来源</strong><p>仅已勾选导入的阿里云域名进入可销售域名池。</p></div><div className="provider-banner__meta"><span>已配置账号</span><strong>{accounts.length} 个</strong></div><div className="provider-banner__actions"><Button icon={<ShieldCheck size={16} />} onClick={() => setTab('accounts')}>管理账号与导入</Button></div></div>
+      <div className="table-toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索域名" aria-label="搜索域名" /></div><div className="filter-tabs">{[['all', '全部'], ['available', '可分配'], ['assigned', '已分配'], ['error', '异常']].map(([id, label]) => <button key={id} onClick={() => setFilter(id)} className={filter === id ? 'is-active' : ''}>{label}<span>{id === 'all' ? state.domains.length : state.domains.filter(item => item.status === id).length}</span></button>)}</div></div>
+      {rows.length ? <div className="table-scroll"><table><thead><tr><th>域名</th><th>来源账号</th><th>远端 ID</th><th>分配客户</th><th>记录</th><th>状态</th><th>最近同步</th><th aria-label="操作" /></tr></thead><tbody>{rows.map(domain => <tr key={domain.id}><td data-label="域名"><button className="domain-link" onClick={() => onOpenDns(domain.id)}>{domain.name}<ExternalLink size={13} /></button></td><td data-label="来源账号"><div className="source-cell"><strong>{domain.sourceName ?? '-'}</strong><span>{domain.sourceStatus === 'connected' ? '已连接' : domain.sourceStatus === 'disabled' ? '已停用' : '异常'}</span></div></td><td data-label="远端 ID"><code>{domain.remoteId}</code></td><td data-label="分配客户">{customer(domain.customerId)?.company ?? '未分配'}</td><td data-label="记录">{domain.recordCount} 条</td><td data-label="状态"><Badge value={domain.status} /></td><td data-label="最近同步">{domain.syncedAt}</td><td className="table-action"><button className="icon-button" title="更多操作" aria-label={`管理 ${domain.name}`}><MoreHorizontal size={17} /></button></td></tr>)}</tbody></table></div> : <EmptyState title="没有匹配的域名" description="调整搜索词或状态筛选后重试。" />}
+    </section> : <section className="panel table-panel" role="tabpanel">
+      <div className="table-toolbar"><div className="account-heading"><strong>账号与凭据</strong><span>AccessKey 加密保存，仅显示脱敏标识。</span></div><Button variant="primary" icon={<CirclePlus size={16} />} onClick={() => setEditorAccount(null)}>添加账号</Button></div>
+      {actionError && <div className="inline-error account-error" role="alert">{actionError}</div>}
+      {accounts.length ? <div className="table-scroll"><table><thead><tr><th>账号</th><th>AccessKey</th><th>域名</th><th>状态</th><th>上次同步</th><th>操作</th></tr></thead><tbody>{accounts.map(account => <tr key={account.id}><td data-label="账号"><div className="account-name"><strong>{account.name}</strong>{account.lastError && <span>{account.lastError}</span>}</div></td><td data-label="AccessKey"><code>{account.maskedAccessKeyId}</code></td><td data-label="域名">{account.domainCount} 个</td><td data-label="状态"><Badge value={account.status} /></td><td data-label="上次同步">{account.lastSyncAt ?? '-'}</td><td data-label="操作"><div className="row-actions account-actions">
+        <button className="icon-button" title="选择导入域名" aria-label={`从 ${account.name} 选择域名`} disabled={account.status === 'disabled' || Boolean(busyAction)} onClick={() => openImport(account)}><CloudDownload size={16} /></button>
+        <button className="icon-button" title="同步已导入域名" aria-label={`同步 ${account.name}`} aria-busy={busyAction === `sync:${account.id}`} disabled={account.status === 'disabled' || Boolean(busyAction)} onClick={() => run(`sync:${account.id}`, () => props.onSyncAccount(account))}>{busyAction === `sync:${account.id}` ? <RefreshCw className="spin" size={16} /> : <RefreshCw size={16} />}</button>
+        <button className="icon-button" title="测试连接" aria-label={`测试 ${account.name}`} aria-busy={busyAction === `test:${account.id}`} disabled={Boolean(busyAction)} onClick={() => run(`test:${account.id}`, () => props.onTestAccount(account))}>{busyAction === `test:${account.id}` ? <RefreshCw className="spin" size={16} /> : <ShieldCheck size={16} />}</button>
+        <button className="icon-button" title="编辑账号" aria-label={`编辑 ${account.name}`} disabled={Boolean(busyAction)} onClick={() => setEditorAccount(account)}><Pencil size={16} /></button>
+        <button className="icon-button" title={account.status === 'disabled' ? '启用账号' : '停用账号'} aria-label={`${account.status === 'disabled' ? '启用' : '停用'} ${account.name}`} aria-busy={busyAction === `status:${account.id}`} disabled={Boolean(busyAction)} onClick={() => run(`status:${account.id}`, () => props.onSetAccountStatus(account, account.status === 'disabled' ? 'connected' : 'disabled'))}>{busyAction === `status:${account.id}` ? <RefreshCw className="spin" size={16} /> : account.status === 'disabled' ? <Power size={16} /> : <PowerOff size={16} />}</button>
+        <button className="icon-button icon-button--danger" title={account.domainCount ? '有关联域名，无法删除' : '删除账号'} aria-label={`删除 ${account.name}`} aria-busy={busyAction === `delete:${account.id}`} disabled={account.domainCount > 0 || Boolean(busyAction)} onClick={() => { if (window.confirm(`确定删除未关联域名的阿里云账号“${account.name}”吗？`)) run(`delete:${account.id}`, () => props.onDeleteAccount(account)) }}>{busyAction === `delete:${account.id}` ? <RefreshCw className="spin" size={16} /> : <Trash2 size={16} />}</button>
+      </div></td></tr>)}</tbody></table></div> : <EmptyState title="还没有阿里云账号" description="添加账号并验证凭据后，即可勾选需要进入域名池的域名。" action={<Button variant="primary" icon={<CirclePlus size={16} />} onClick={() => setEditorAccount(null)}>添加账号</Button>} />}
+    </section>}
+
+    {editorAccount !== undefined && <AccountEditorModal account={editorAccount} onClose={() => setEditorAccount(undefined)} onSave={draft => props.onSaveAccount(editorAccount, draft)} />}
+    {importAccount && <ImportDomainsModal account={importAccount} zones={zones} loading={zonesLoading} error={zonesError} onClose={closeImport} onImport={remoteIds => props.onImportDomains(importAccount, remoteIds)} />}
+  </div>
+}
+
+export function AccountEditorModal({ account, onClose, onSave }: { account: AliyunAccount | null; onClose: () => void; onSave: (draft: AccountDraft) => Promise<void> }) {
+  const [draft, setDraft] = useState<AccountDraft>(account ? { ...emptyDraft, name: account.name } : emptyDraft)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function submit() {
+    const replacingCredentials = Boolean(draft.accessKeyId || draft.accessKeySecret)
+    if (!draft.name.trim() || (!account && !replacingCredentials) || (replacingCredentials && (!draft.accessKeyId.trim() || !draft.accessKeySecret))) {
+      setError(account ? '更换凭据时必须同时填写 AccessKey ID 和 Secret' : '请完整填写账号名称和 AccessKey 凭据')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try { await onSave({ ...draft, name: draft.name.trim(), accessKeyId: draft.accessKeyId.trim() }); onClose() }
+    catch (caught) { setError(caught instanceof Error ? caught.message : '账号保存失败') }
+    finally { setSaving(false) }
+  }
+
+  return <Modal title={account ? '编辑阿里云账号' : '添加阿里云账号'} description={account ? '凭据留空时仅修改账号名称。' : '保存前会验证账号凭据和云解析权限。'} onClose={onClose} footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={submit}>保存账号</Button></>}>
+    <div className="account-form"><Field label="账号名称"><input value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} autoComplete="off" /></Field><Field label="AccessKey ID"><input type="password" value={draft.accessKeyId} onChange={event => setDraft(current => ({ ...current, accessKeyId: event.target.value }))} autoComplete="new-password" /></Field><Field label="AccessKey Secret"><input type="password" value={draft.accessKeySecret} onChange={event => setDraft(current => ({ ...current, accessKeySecret: event.target.value }))} autoComplete="new-password" /></Field>{error && <div className="inline-error" role="alert">{error}</div>}</div>
+  </Modal>
+}
+
+export function ImportDomainsModal({ account, zones, loading, error, onClose, onImport }: { account: AliyunAccount; zones: AliyunZoneChoice[]; loading: boolean; error: string; onClose: () => void; onImport: (remoteIds: string[]) => Promise<ImportDomainsResult> }) {
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState('')
+  const [importIssues, setImportIssues] = useState<string[]>([])
+  const headerCheckbox = useRef<HTMLInputElement>(null)
+  const result = pagedZoneChoices(zones, query, page)
+  const selectableIds = result.rows.filter(isSelectableZone).map(zone => zone.remoteId)
+  const selectedOnPage = selectableIds.filter(id => selected.has(id)).length
+  const allSelected = selectableIds.length > 0 && selectedOnPage === selectableIds.length
+  useEffect(() => { if (headerCheckbox.current) headerCheckbox.current.indeterminate = selectedOnPage > 0 && !allSelected }, [selectedOnPage, allSelected])
+
+  async function submit() {
+    setImporting(true)
+    setImportError('')
+    setImportIssues([])
+    try {
+      const importResult = await onImport([...selected])
+      const issues = formatImportIssues(importResult, zones)
+      if (issues.length) {
+        const completed = new Set([...importResult.imported, ...importResult.reconnected])
+        setSelected(current => new Set([...current].filter(remoteId => !completed.has(remoteId))))
+        setImportIssues(issues)
+        return
+      }
+      onClose()
+    }
+    catch (caught) { setImportError(caught instanceof Error ? caught.message : '域名导入失败') }
+    finally { setImporting(false) }
+  }
+
+  const toggleCurrentPage = (checked: boolean) => setSelected(current => toggleSelectablePage(current, result.rows, checked))
+  const footer = <><span className="selected-count">已选择 <strong>{selected.size}</strong> 个域名</span><div className="modal-footer-actions"><Button onClick={onClose}>取消</Button><Button variant="primary" loading={importing} disabled={!selected.size} onClick={submit}>确认导入</Button></div></>
+  return <Modal title={`从 ${account.name} 导入域名`} description="勾选需要加入平台域名池的域名；已导入和冲突项不可选择。" size="large" onClose={onClose} footer={footer}>
+    <div className="import-toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={event => { setQuery(event.target.value); setPage(1) }} placeholder="搜索域名或远端 ID" aria-label="搜索可导入域名" /></div><span>{result.total} 个结果</span></div>
+    {error && <div className="inline-error" role="alert">{error}</div>}{importError && <div className="inline-error" role="alert">{importError}</div>}{importIssues.length > 0 && <div className="inline-error import-issues" role="alert"><strong>以下域名未导入：</strong><ul>{importIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
+    {loading ? <div className="import-loading" role="status"><RefreshCw className="spin" size={18} />正在获取阿里云域名...</div> : result.rows.length ? <><label className="mobile-page-select"><input type="checkbox" aria-label="选择本页可导入域名" checked={allSelected} disabled={!selectableIds.length} onChange={event => toggleCurrentPage(event.target.checked)} />选择本页可导入域名 <span>已选择 {selected.size} 个域名</span></label><div className="table-scroll import-table"><table><thead><tr><th className="checkbox-column"><input ref={headerCheckbox} type="checkbox" aria-label="选择当前页可导入域名" checked={allSelected} disabled={!selectableIds.length} onChange={event => toggleCurrentPage(event.target.checked)} /></th><th>域名</th><th>远端 ID</th><th>状态</th></tr></thead><tbody>{result.rows.map(zone => { const selectable = isSelectableZone(zone); return <tr key={zone.remoteId}><td data-label="选择" className="checkbox-column"><input type="checkbox" aria-label={`选择 ${zone.name}`} checked={selected.has(zone.remoteId)} disabled={!selectable} onChange={event => setSelected(current => { const next = new Set(current); event.target.checked ? next.add(zone.remoteId) : next.delete(zone.remoteId); return next })} /></td><td data-label="域名"><strong>{zone.name}</strong>{zone.sourceName && <small>当前来源：{zone.sourceName}</small>}</td><td data-label="远端 ID"><code>{zone.remoteId}</code></td><td data-label="状态"><Badge value={zone.state}>{zone.state === 'eligible' ? '可导入' : zone.state === 'legacy' ? '可重连' : zone.state === 'imported' ? '已导入' : '来源冲突'}</Badge></td></tr> })}</tbody></table></div></> : <EmptyState title="没有匹配的域名" description="调整搜索词后重试。" />}
+    {!loading && result.totalPages > 1 && <div className="import-pagination"><Button disabled={result.currentPage <= 1} onClick={() => setPage(current => current - 1)}>上一页</Button><span>第 {result.currentPage} / {result.totalPages} 页</span><Button disabled={result.currentPage >= result.totalPages} onClick={() => setPage(current => current + 1)}>下一页</Button></div>}
+  </Modal>
 }

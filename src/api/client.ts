@@ -1,4 +1,4 @@
-import type { BillingCycle, DnsRecord, DnsRecordInput, Order, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
+import type { AliyunAccount, AliyunZoneChoice, BillingCycle, DnsRecord, DnsRecordInput, ImportDomainsResult, Order, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
 
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly fields?: Record<string, string>) { super(message) }
@@ -19,8 +19,15 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     login: (email: string, password: string) => request<{ user: { id: number; email: string } }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
     getBootstrap: () => request<PlatformState>('/api/bootstrap'),
-    syncDomains: () => request<PlatformState>('/api/domains/sync', { method: 'POST' }),
-    addManualDomains: (domains: string[]) => request<PlatformState>('/api/domains/manual', { method: 'POST', body: JSON.stringify({ domains }) }),
+    listAliyunAccounts: async () => (await request<{ accounts: AliyunAccount[] }>('/api/domain-sources/aliyun')).accounts,
+    createAliyunAccount: async (input: { name: string; accessKeyId: string; accessKeySecret: string }) => (await request<{ account: AliyunAccount }>('/api/domain-sources/aliyun', { method: 'POST', body: JSON.stringify(input) })).account,
+    updateAliyunAccount: async (id: string, input: { name: string } | { accessKeyId: string; accessKeySecret: string }) => (await request<{ account: AliyunAccount }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) })).account,
+    testAliyunAccount: async (id: string) => (await request<{ ok: true; account: AliyunAccount }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/test`, { method: 'POST' })).account,
+    setAliyunAccountStatus: async (id: string, status: 'connected' | 'disabled') => (await request<{ account: AliyunAccount }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status }) })).account,
+    deleteAliyunAccount: (id: string) => request<void>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    listAliyunZones: async (id: string) => (await request<{ zones: AliyunZoneChoice[] }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/zones`)).zones,
+    importAliyunDomains: (id: string, remoteIds: string[]) => request<ImportDomainsResult>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/import`, { method: 'POST', body: JSON.stringify({ remoteIds }) }),
+    syncAliyunAccount: (id: string) => request<{ synced: number; missing: number; conflicts: number }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
     createOrder: (order: Order) => request<PlatformState>('/api/orders', { method: 'POST', body: JSON.stringify(order) }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
     confirmPayment: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/payment-confirm`, { method: 'POST' }),

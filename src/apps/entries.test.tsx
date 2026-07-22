@@ -4,6 +4,7 @@ import { Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { PortalOrder } from '../domain/types'
 import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
+import { AccountEditorModal, AdminDomains, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp } from './AdminApp'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
@@ -60,5 +61,29 @@ describe('separate application entries', () => {
 
     expect(saleableDomains(state.domains).map(domain => domain.id)).toEqual(['saleable'])
     expect(selectedSaleableDomainId(state.domains, 'disabled')).toBe('saleable')
+  })
+
+  it('renders domain-pool and Aliyun-account tabs with password-only credential fields', () => {
+    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} />)
+    const form = renderToStaticMarkup(<AccountEditorModal account={null} onClose={() => undefined} onSave={async () => undefined} />)
+
+    expect(html).toContain('role="tablist"')
+    expect(html).toContain('域名池')
+    expect(html).toContain('阿里云账号')
+    expect(form.match(/type="password"/g)).toHaveLength(2)
+    expect(form).not.toContain('secret-a')
+  })
+
+  it('filters and selects only eligible choices on the current 25-row import page', () => {
+    const zones = Array.from({ length: 30 }, (_, index) => ({ remoteId: `zone-${index + 1}`, name: `domain-${index + 1}.example`, state: 'eligible' as const }))
+    zones[2] = { ...zones[2], state: 'imported' as never }
+    zones[3] = { ...zones[3], state: 'conflict' as never }
+    const first = pagedZoneChoices(zones, '', 1)
+
+    expect(IMPORT_PAGE_SIZE).toBe(25)
+    expect(first.rows).toHaveLength(25)
+    expect(first.totalPages).toBe(2)
+    expect([...toggleSelectablePage(new Set(), first.rows, true)]).toHaveLength(23)
+    expect(pagedZoneChoices(zones, 'domain-30', 1).rows.map(zone => zone.remoteId)).toEqual(['zone-30'])
   })
 })

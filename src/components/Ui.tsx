@@ -15,10 +15,11 @@ const badgeLabels: Record<string, string> = {
   available: '可分配', assigned: '已分配', syncing: '同步中', error: '同步异常',
   expiring: '即将到期', expired: '已到期', paused: '已暂停', customer: '客户自助', admin: '后台代客', renewal: '自动续费',
   requested: '待审批', approved: '待付款', rejected: '已拒绝', suspended: '已暂停', revoked: '已回收', reserved: '已锁定', released: '已释放',
+  connected: '已连接', disabled: '已停用', eligible: '可导入', imported: '已导入', legacy: '可重连', conflict: '来源冲突',
 }
 
 export function Badge({ value, children }: { value: string; children?: ReactNode }) {
-  const tone = ['active', 'assigned'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked'].includes(value) ? 'danger' : 'neutral'
+  const tone = ['active', 'assigned', 'connected', 'eligible'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved', 'legacy'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked', 'disabled', 'conflict'].includes(value) ? 'danger' : 'neutral'
   return <span className={`badge badge--${tone}`}>{children ?? badgeLabels[value] ?? value}</span>
 }
 

@@ -11,13 +11,6 @@ describe('platform state transitions', () => {
     expect(next.domains.find(domain => domain.id === 'domain-3')?.status).toBe('assigned')
   })
 
-  it('imports newly synced Aliyun zones without duplicating existing zones', () => {
-    const state = createDemoState()
-    const next = reduceState(state, { type: 'sync-domains', domains: [{ remoteId: 'ali-1', name: 'nimbus.cn' }, { remoteId: 'ali-9', name: 'newzone.cn' }] })
-    expect(next.domains.filter(domain => domain.name === 'nimbus.cn')).toHaveLength(1)
-    expect(next.domains.some(domain => domain.name === 'newzone.cn')).toBe(true)
-  })
-
   it('submits a payment proof without activating service early', () => {
     const state = createDemoState()
     const next = reduceState(state, { type: 'submit-proof', orderId: 'ord-pending-1', proof: '银行转账尾号 8206' })

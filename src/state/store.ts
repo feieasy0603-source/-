@@ -21,24 +21,6 @@ function activity(type: Activity['type'], title: string, detail: string): Activi
 export function reduceState(state: PlatformState, action: PlatformAction): PlatformState {
   if (action.type === 'reset') return action.state
 
-  if (action.type === 'sync-domains') {
-    const known = new Set(state.domains.map(domain => domain.remoteId))
-    const additions = action.domains.filter(domain => !known.has(domain.remoteId)).map((domain, index) => ({
-      id: `domain-sync-${Date.now()}-${index}`,
-      remoteId: domain.remoteId,
-      name: domain.name,
-      status: 'available' as const,
-      recordCount: 0,
-      syncedAt: `${today()} ${nowLabel()}`,
-    }))
-    return {
-      ...state,
-      domains: state.domains.map(domain => ({ ...domain, syncedAt: `${today()} ${nowLabel()}`, status: domain.status === 'error' ? 'available' : domain.status })).concat(additions),
-      lastSyncAt: `${today()} ${nowLabel()}`,
-      activities: [activity('sync', '阿里云域名池同步完成', `发现 ${additions.length} 个新域名`), ...state.activities],
-    }
-  }
-
   if (action.type === 'create-order') {
     return { ...state, orders: [action.order, ...state.orders], activities: [activity('order', '新订单已创建', action.order.number), ...state.activities] }
   }

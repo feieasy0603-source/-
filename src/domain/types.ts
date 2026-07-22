@@ -40,6 +40,30 @@ export interface DomainAsset {
   sourceStatus?: 'connected' | 'error' | 'disabled'
 }
 
+export interface AliyunAccount {
+  id: string
+  name: string
+  status: 'connected' | 'error' | 'disabled'
+  maskedAccessKeyId: string
+  domainCount: number
+  lastSyncAt?: string
+  lastError?: string
+}
+
+export interface AliyunZoneChoice {
+  remoteId: string
+  name: string
+  state: 'eligible' | 'imported' | 'legacy' | 'conflict'
+  sourceName?: string
+}
+
+export interface ImportDomainsResult {
+  imported: string[]
+  reconnected: string[]
+  alreadyImported: string[]
+  conflicts: Array<{ remoteId: string; name: string; sourceName: string }>
+}
+
 export interface Order {
   id: string
   number: string
@@ -113,10 +137,7 @@ export interface PortalNamespace { id: string; domainId: string; prefix: string;
 export interface PortalRecord { id: string; type: DnsRecordType; host: string; value: string; ttl: number; priority?: number; enabled?: boolean; updatedAt?: string }
 export interface RootGrant { id: string; domainId?: string; domainName: string; customerId?: string; customerName?: string; status: 'requested' | 'approved' | 'active' | 'rejected' | 'suspended' | 'revoked'; useCase: string; contact: string; cycle?: BillingCycle; paymentMethod?: 'alipay' | 'offline'; createdAt?: string; reviewedAt?: string }
 
-export type SyncedDomain = Pick<DomainAsset, 'remoteId' | 'name'>
-
 export type PlatformAction =
-  | { type: 'sync-domains'; domains: SyncedDomain[] }
   | { type: 'create-order'; order: Order }
   | { type: 'submit-proof'; orderId: string; proof: string }
   | { type: 'confirm-payment'; orderId: string }

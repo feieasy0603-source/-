@@ -8,4 +8,26 @@ describe('frontend API client', () => {
     await expect(client.getSession()).rejects.toBeInstanceOf(ApiError)
     expect(fetcher).toHaveBeenCalledWith('/api/me', expect.objectContaining({ credentials: 'include' }))
   })
+
+  it('uses per-account Aliyun lifecycle and selectable-domain endpoints', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ accounts: [], account: {}, zones: [], imported: [], reconnected: [], alreadyImported: [], conflicts: [] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const client = createApiClient(fetcher)
+
+    await client.listAliyunAccounts()
+    await client.createAliyunAccount({ name: '生产账号', accessKeyId: 'id', accessKeySecret: 'secret' })
+    await client.updateAliyunAccount('source/a', { name: '主账号' })
+    await client.testAliyunAccount('source/a')
+    await client.setAliyunAccountStatus('source/a', 'disabled')
+    await client.deleteAliyunAccount('source/a')
+    await client.listAliyunZones('source/a')
+    await client.importAliyunDomains('source/a', ['zone-1'])
+    await client.syncAliyunAccount('source/a')
+
+    expect(fetcher).toHaveBeenCalledWith('/api/domain-sources/aliyun', expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: '生产账号', accessKeyId: 'id', accessKeySecret: 'secret' }) }))
+    expect(fetcher).toHaveBeenCalledWith('/api/domain-sources/aliyun/source%2Fa/import', expect.objectContaining({ method: 'POST', body: JSON.stringify({ remoteIds: ['zone-1'] }) }))
+    expect(fetcher).toHaveBeenCalledWith('/api/domain-sources/aliyun/source%2Fa/sync', expect.objectContaining({ method: 'POST' }))
+    expect(fetcher).toHaveBeenCalledWith('/api/domain-sources/aliyun/source%2Fa', expect.objectContaining({ method: 'DELETE' }))
+    expect('syncDomains' in client).toBe(false)
+    expect('addManualDomains' in client).toBe(false)
+  })
 })

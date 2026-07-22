@@ -34,7 +34,7 @@ export function AppShell({ kind, items, activePage, onPageChange, title, subtitl
   useEffect(() => () => { if (mobileDialogRef.current?.open) mobileDialogRef.current.close() }, [])
   const nav = <>
     <div className="brand"><span className="brand__mark">澄</span><div><strong>澄域 DNS</strong><span>{kind === 'admin' ? '运营管理端' : '客户门户'}</span></div></div>
-    <div className="provider-status"><span className="provider-status__icon">{kind === 'admin' ? <ServerCog size={17} /> : <ShieldCheck size={17} />}</span><div><strong>{kind === 'admin' ? '阿里云云解析' : '解析服务在线'}</strong><span><i />{kind === 'admin' ? '统一账号已连接' : '由平台统一托管'}</span></div></div>
+    <div className="provider-status"><span className="provider-status__icon">{kind === 'admin' ? <ServerCog size={17} /> : <ShieldCheck size={17} />}</span><div><strong>{kind === 'admin' ? '阿里云云解析' : '解析服务在线'}</strong><span><i />{kind === 'admin' ? '多账号域名来源' : '由平台统一托管'}</span></div></div>
     <nav className="sidebar__nav" aria-label="主要导航"><span className="nav-group-label">{kind === 'admin' ? '运营工作台' : '客户中心'}</span>{items.map(item => <button key={item.id} className={activePage === item.id ? 'is-active' : ''} aria-current={activePage === item.id ? 'page' : undefined} onClick={() => { onPageChange(item.id); onMobileOpenChange(false) }}>{item.icon}<span>{item.label}</span></button>)}</nav>
     <div className="sidebar__footer"><span className="avatar">{identity.avatar}</span><div><strong>{identity.name}</strong><span>{identity.detail}</span></div></div>
   </>
