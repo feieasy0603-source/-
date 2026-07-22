@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AliyunAccount, AliyunZoneChoice, DomainAsset, ImportDomainsResult, PlatformState } from '../../domain/types'
 import { Badge, Button, EmptyState, Field, Modal } from '../../components/Ui'
 import { acceptsZoneResponse, formatImportIssues, remainingSelectedZoneIds } from './accountSelection'
+import { dnsEligibilityReason } from './dnsEligibility'
 
 export const IMPORT_PAGE_SIZE = 25
 
@@ -32,8 +33,12 @@ export function toggleSelectablePage(selected: Set<string>, rows: AliyunZoneChoi
   return next
 }
 
+function removableLocalSource(domain: DomainAsset) {
+  return domain.sourceProvider === 'aliyun' || (domain.sourceProvider === 'manual' && domain.sourceStatus === 'disabled')
+}
+
 export function domainRemovalReason(state: PlatformState, domain: DomainAsset): string | undefined {
-  if (domain.sourceProvider !== 'aliyun') return '仅阿里云导入域名可以移出域名池'
+  if (!removableLocalSource(domain)) return '仅阿里云导入域名或已停用的旧手动域名可以移出域名池'
   if (domain.customerId || domain.subscriptionId) return '域名仍有关联客户或订阅'
   if (state.orders.some(order => order.domainId === domain.id)) return '域名仍有关联订单'
   if (state.subscriptions.some(subscription => subscription.domainId === domain.id)) return '域名仍有关联订阅'
@@ -130,7 +135,7 @@ export function AdminDomains(props: AdminDomainsProps) {
     {tab === 'pool' ? <section className="panel table-panel" role="tabpanel">
       <div className="provider-banner"><div className="provider-banner__mark"><CloudDownload size={24} /></div><div><strong>多账号域名来源</strong><p>仅已勾选导入的阿里云域名进入可销售域名池。</p></div><div className="provider-banner__meta"><span>已配置账号</span><strong>{accounts.length} 个</strong></div><div className="provider-banner__actions"><Button icon={<ShieldCheck size={16} />} onClick={() => setTab('accounts')}>管理账号与导入</Button></div></div>
       <div className="table-toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索域名" aria-label="搜索域名" /></div><div className="filter-tabs">{[['all', '全部'], ['available', '可分配'], ['assigned', '已分配'], ['error', '异常']].map(([id, label]) => <button key={id} onClick={() => setFilter(id)} className={filter === id ? 'is-active' : ''}>{label}<span>{id === 'all' ? state.domains.length : state.domains.filter(item => item.status === id).length}</span></button>)}</div></div>
-      {rows.length ? <div className="table-scroll"><table><thead><tr><th>域名</th><th>来源账号</th><th>远端 ID</th><th>分配客户</th><th>记录</th><th>状态</th><th>最近同步</th><th aria-label="操作" /></tr></thead><tbody>{rows.map(domain => { const removalReason = domainRemovalReason(state, domain); const removeButton = <button className="icon-button icon-button--danger" title={removalReason ?? '移出域名池'} aria-label={removalReason ? `无法移出 ${domain.name}：${removalReason}` : `移出 ${domain.name}`} disabled={Boolean(removalReason || busyAction)} onClick={() => { setRemovalDomain(domain); setRemovalError('') }}><Trash2 size={16} /></button>; return <tr key={domain.id}><td data-label="域名"><button className="domain-link" onClick={() => onOpenDns(domain.id)}>{domain.name}<ExternalLink size={13} /></button></td><td data-label="来源账号"><div className="source-cell"><strong>{domain.sourceName ?? '-'}</strong><span>{domain.sourceStatus === 'connected' ? '已连接' : domain.sourceStatus === 'disabled' ? '已停用' : '异常'}</span></div></td><td data-label="远端 ID"><code>{domain.remoteId}</code></td><td data-label="分配客户">{customer(domain.customerId)?.company ?? '未分配'}</td><td data-label="记录">{domain.recordCount} 条</td><td data-label="状态"><Badge value={domain.status} /></td><td data-label="最近同步">{domain.syncedAt}</td><td className="table-action"><div className="row-actions"><button className="icon-button" title="打开 DNS 解析" aria-label={`打开 ${domain.name} 的 DNS 解析`} onClick={() => onOpenDns(domain.id)}><ExternalLink size={16} /></button>{removalReason ? <span title={removalReason}>{removeButton}</span> : removeButton}</div></td></tr> })}</tbody></table></div> : <EmptyState title="没有匹配的域名" description="调整搜索词或状态筛选后重试。" />}
+      {rows.length ? <div className="table-scroll"><table><thead><tr><th>域名</th><th>来源账号</th><th>远端 ID</th><th>分配客户</th><th>记录</th><th>状态</th><th>最近同步</th><th aria-label="操作" /></tr></thead><tbody>{rows.map(domain => { const dnsReason = dnsEligibilityReason(domain); const removalReason = domainRemovalReason(state, domain); const disabledDnsName = `无法打开 ${domain.name} 的 DNS 解析：${dnsReason}`; const domainLink = <button className="domain-link" disabled={Boolean(dnsReason)} aria-label={dnsReason ? disabledDnsName : undefined} onClick={() => onOpenDns(domain.id)}>{domain.name}<ExternalLink size={13} /></button>; const dnsButton = <button className="icon-button" title={dnsReason ? undefined : '打开 DNS 解析'} aria-label={dnsReason ? disabledDnsName : `打开 ${domain.name} 的 DNS 解析`} disabled={Boolean(dnsReason)} onClick={() => onOpenDns(domain.id)}><ExternalLink size={16} /></button>; const removeButton = <button className="icon-button icon-button--danger" title={removalReason ?? '移出域名池'} aria-label={removalReason ? `无法移出 ${domain.name}：${removalReason}` : `移出 ${domain.name}`} disabled={Boolean(removalReason || busyAction)} onClick={() => { setRemovalDomain(domain); setRemovalError('') }}><Trash2 size={16} /></button>; return <tr key={domain.id}><td data-label="域名">{dnsReason ? <span title={dnsReason}>{domainLink}</span> : domainLink}</td><td data-label="来源账号"><div className="source-cell"><strong>{domain.sourceName ?? '-'}</strong><span>{domain.sourceStatus === 'connected' ? '已连接' : domain.sourceStatus === 'disabled' ? '已停用' : '异常'}</span></div></td><td data-label="远端 ID"><code>{domain.remoteId}</code></td><td data-label="分配客户">{customer(domain.customerId)?.company ?? '未分配'}</td><td data-label="记录">{domain.recordCount} 条</td><td data-label="状态"><Badge value={domain.status} /></td><td data-label="最近同步">{domain.syncedAt}</td><td className="table-action"><div className="row-actions">{dnsReason ? <span title={dnsReason}>{dnsButton}</span> : dnsButton}{removalReason ? <span title={removalReason}>{removeButton}</span> : removeButton}</div></td></tr> })}</tbody></table></div> : <EmptyState title="没有匹配的域名" description="调整搜索词或状态筛选后重试。" />}
     </section> : <section className="panel table-panel" role="tabpanel">
       <div className="table-toolbar"><div className="account-heading"><strong>账号与凭据</strong><span>AccessKey 加密保存，仅显示脱敏标识。</span></div><Button variant="primary" icon={<CirclePlus size={16} />} onClick={() => setEditorAccount(null)}>添加账号</Button></div>
       {actionError && <div className="inline-error account-error" role="alert">{actionError}</div>}
@@ -152,7 +157,7 @@ export function AdminDomains(props: AdminDomainsProps) {
 
 export function DomainRemovalModal({ domain, busy, error, onClose, onConfirm }: { domain: DomainAsset; busy: boolean; error: string; onClose: () => void; onConfirm: () => Promise<void> }) {
   const close = domainRemovalCloseHandler(busy, onClose)
-  return <Modal title={`移出 ${domain.name}`} description="只会从平台域名池移除；阿里云域名和线上解析记录不会被删除。" onClose={close} closeDisabled={busy} footer={<><Button disabled={busy} onClick={close}>取消</Button><Button variant="danger" loading={busy} onClick={onConfirm}>确认移出</Button></>}>{error && <div className="inline-error" role="alert">{error}</div>}确认移出后，可稍后从所属阿里云账号重新勾选导入。</Modal>
+  return <Modal title={`移出 ${domain.name}`} description="只会从平台域名池移除；不会删除任何远端域名或线上解析记录。" onClose={close} closeDisabled={busy} footer={<><Button disabled={busy} onClick={close}>取消</Button><Button variant="danger" loading={busy} onClick={onConfirm}>确认移出</Button></>}>{error && <div className="inline-error" role="alert">{error}</div>}确认移出后，可稍后从所属阿里云账号重新勾选导入。</Modal>
 }
 
 export function AccountEditorModal({ account, onClose, onSave }: { account: AliyunAccount | null; onClose: () => void; onSave: (draft: AccountDraft) => Promise<void> }) {

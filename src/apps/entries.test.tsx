@@ -7,6 +7,7 @@ import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminO
 import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh } from '../pages/admin/accountSelection'
+import { dnsEligibilityReason } from '../pages/admin/dnsEligibility'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
 const portalData: PortalInitialData = {
@@ -119,7 +120,7 @@ describe('separate application entries', () => {
     const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy={false} error="" onClose={() => undefined} onConfirm={async () => undefined} />)
 
     expect(confirmation).toContain(`移出 ${removable.name}`)
-    expect(confirmation).toContain('阿里云域名和线上解析记录不会被删除')
+    expect(confirmation).toContain('不会删除任何远端域名或线上解析记录')
     expect(confirmation).toContain('取消')
     expect(confirmation).toContain('确认移出')
   })
@@ -153,5 +154,21 @@ describe('separate application entries', () => {
     expect(first.totalPages).toBe(2)
     expect([...toggleSelectablePage(new Set(), first.rows, true)]).toHaveLength(23)
     expect(pagedZoneChoices(zones, 'domain-30', 1).rows.map(zone => zone.remoteId)).toEqual(['zone-30'])
+  })
+
+  it('offers DNS only for connected Aliyun assets and retains the reason for legacy assets', () => {
+    const state = createDemoState()
+    const connected = { ...state.domains[0], id: 'connected', sourceProvider: 'aliyun' as const, sourceStatus: 'connected' as const, status: 'available' as const }
+    const legacy = { ...state.domains[0], id: 'legacy', sourceProvider: 'manual' as const, sourceStatus: 'disabled' as const }
+
+    expect(dnsEligibilityReason(connected)).toBeUndefined()
+    expect(dnsEligibilityReason(legacy)).toContain('阿里云')
+  })
+
+  it('allows removal of an unreferenced disabled legacy asset', () => {
+    const state = createDemoState()
+    const legacy = { ...state.domains[0], id: 'legacy', sourceProvider: 'manual' as const, sourceStatus: 'disabled' as const, customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+
+    expect(domainRemovalReason({ ...state, orders: [], subscriptions: [], records: [] }, legacy)).toBeUndefined()
   })
 })
