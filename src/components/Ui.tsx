@@ -23,7 +23,7 @@ export function Badge({ value, children }: { value: string; children?: ReactNode
   return <span className={`badge badge--${tone}`}>{children ?? badgeLabels[value] ?? value}</span>
 }
 
-export function Modal({ title, description, children, onClose, footer, size = 'medium' }: { title: string; description?: string; children: ReactNode; onClose: () => void; footer?: ReactNode; size?: 'small' | 'medium' | 'large' }) {
+export function Modal({ title, description, children, onClose, closeDisabled = false, footer, size = 'medium' }: { title: string; description?: string; children: ReactNode; onClose: () => void; closeDisabled?: boolean; footer?: ReactNode; size?: 'small' | 'medium' | 'large' }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
@@ -47,7 +47,7 @@ export function Modal({ title, description, children, onClose, footer, size = 'm
       <section className={`modal modal--${size}`}>
         <header className="modal__header">
           <div><h2 id={titleId}>{title}</h2>{description && <p id={descriptionId}>{description}</p>}</div>
-          <button className="icon-button" onClick={onClose} aria-label="关闭对话框" title="关闭"><X size={18} /></button>
+          <button className="icon-button" onClick={onClose} aria-label="关闭对话框" title="关闭" disabled={closeDisabled}><X size={18} /></button>
         </header>
         <div className="modal__body">{children}</div>
         {footer && <footer className="modal__footer">{footer}</footer>}

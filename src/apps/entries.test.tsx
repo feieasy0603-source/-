@@ -4,7 +4,7 @@ import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { DomainAsset, PlatformState, PortalOrder } from '../domain/types'
 import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
-import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
+import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh } from '../pages/admin/accountSelection'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
@@ -122,6 +122,24 @@ describe('separate application entries', () => {
     expect(confirmation).toContain('阿里云域名和线上解析记录不会被删除')
     expect(confirmation).toContain('取消')
     expect(confirmation).toContain('确认移出')
+  })
+
+  it('prevents every modal close path while domain removal is busy', () => {
+    const removable = { ...createDemoState().domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+    const onClose = vi.fn()
+    const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy error="" onClose={onClose} onConfirm={async () => undefined} />)
+
+    domainRemovalCloseHandler(true, onClose)()
+    expect(onClose).not.toHaveBeenCalled()
+    domainRemovalCloseHandler(false, onClose)()
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(confirmation.match(/disabled=""/g)).toHaveLength(3)
+  })
+
+  it('exposes a disabled domain removal reason in the accessible name', () => {
+    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
+
+    expect(html).toContain('无法移出 nimbus.cn：域名仍有关联客户或订阅')
   })
 
   it('filters and selects only eligible choices on the current 25-row import page', () => {
