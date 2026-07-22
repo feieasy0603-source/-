@@ -12,6 +12,9 @@ import { adminGrantRoutes, portalGrantRoutes } from './routes/grants.js'
 import { AlipayProvider } from './payment/alipay.js'
 import { publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
 import { enqueueNotification } from './notifications/mailer.js'
+import { AliyunDnsProvider } from './aliyun-provider.js'
+import { CredentialVault } from './credential-vault.js'
+import { FixedDnsProviderResolver, MySqlDnsProviderResolver } from './aliyun-accounts.js'
 
 const unavailableProvider: DnsProvider = {
   listZones: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
@@ -20,12 +23,14 @@ const unavailableProvider: DnsProvider = {
   updateRecord: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
   deleteRecord: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
 }
-import type { DnsProvider } from './provider.js'
+import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver } from './provider.js'
 
 export interface AppOptions {
   db: Pool | null
   config?: ServerConfig
   dnsProvider?: DnsProvider
+  providerResolver?: DnsProviderResolver
+  aliyunProviderFactory?: AliyunProviderFactory
   sendVerificationCode?: (email: string, purpose: 'verify_email' | 'reset_password', code: string) => Promise<void>
 }
 
@@ -37,6 +42,13 @@ export function createApp(options: AppOptions): Express {
   app.use(helmet())
   app.use(express.json({ limit: '1mb' }))
   app.use(express.urlencoded({ extended: false, limit: '1mb' }))
+  const aliyunProviderFactory = options.aliyunProviderFactory ?? ((id: string, secret: string) => new AliyunDnsProvider(id, secret))
+  const providerResolver = options.providerResolver
+    ?? (options.dnsProvider
+      ? new FixedDnsProviderResolver(options.dnsProvider)
+      : new MySqlDnsProviderResolver(options.db as Pool, new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId), aliyunProviderFactory))
+  app.locals.providerResolver = providerResolver
+  app.locals.aliyunProviderFactory = aliyunProviderFactory
   app.get('/api/health', (_request, response) => response.json({ ok: true }))
   app.use('/api/auth', authRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret }))
   app.use('/api/portal/auth', portalAuthRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret, sendVerificationCode: options.sendVerificationCode ?? (async (email, purpose, code) => { if (options.db) await enqueueNotification(options.db, email, purpose, { code }) }) }))

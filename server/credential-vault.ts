@@ -58,6 +58,10 @@ export class CredentialVault {
       throw unavailable()
     }
   }
+
+  hasKey(keyId: string): boolean {
+    return this.keys.has(keyId)
+  }
 }
 
 export function maskAccessKeyId(value: string): string {

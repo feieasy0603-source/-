@@ -9,3 +9,10 @@ export interface DnsProvider {
   updateRecord(zone: RemoteZone, remoteId: string, record: RecordPayload): Promise<RemoteRecord>
   deleteRecord(zone: RemoteZone, remoteId: string): Promise<void>
 }
+
+export interface DnsProviderResolver {
+  withDomainProvider<T>(domainId: number, work: (provider: DnsProvider) => Promise<T>): Promise<T>
+  withSourceProvider<T>(sourceId: number, work: (provider: DnsProvider) => Promise<T>): Promise<T>
+}
+
+export type AliyunProviderFactory = (accessKeyId: string, accessKeySecret: string) => DnsProvider

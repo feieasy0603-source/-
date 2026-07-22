@@ -76,4 +76,10 @@ describe('Aliyun credential vault', () => {
     expect(maskAccessKeyId('LTAI1234567890')).toBe('LTAI******7890')
     expect(maskAccessKeyId('short')).toBe('********')
   })
+
+  it('reports key availability without returning key material', () => {
+    const vault = new CredentialVault(keys, 'v1')
+    expect(vault.hasKey('v1')).toBe(true)
+    expect(vault.hasKey('missing')).toBe(false)
+  })
 })
