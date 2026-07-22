@@ -157,7 +157,7 @@ export function AdminDomains(props: AdminDomainsProps) {
 
 export function DomainRemovalModal({ domain, busy, error, onClose, onConfirm }: { domain: DomainAsset; busy: boolean; error: string; onClose: () => void; onConfirm: () => Promise<void> }) {
   const close = domainRemovalCloseHandler(busy, onClose)
-  return <Modal title={`移出 ${domain.name}`} description="只会从平台域名池移除；不会删除任何远端域名或线上解析记录。" onClose={close} closeDisabled={busy} footer={<><Button disabled={busy} onClick={close}>取消</Button><Button variant="danger" loading={busy} onClick={onConfirm}>确认移出</Button></>}>{error && <div className="inline-error" role="alert">{error}</div>}确认移出后，可稍后从所属阿里云账号重新勾选导入。</Modal>
+  return <Modal title={`移出 ${domain.name}`} description="只会从平台域名池移除；不会删除任何远端域名或线上解析记录。" onClose={close} closeDisabled={busy} footer={<><Button disabled={busy} onClick={close}>取消</Button><Button variant="danger" loading={busy} onClick={onConfirm}>确认移出</Button></>}>{error && <div className="inline-error" role="alert">{error}</div>}</Modal>
 }
 
 export function AccountEditorModal({ account, onClose, onSave }: { account: AliyunAccount | null; onClose: () => void; onSave: (draft: AccountDraft) => Promise<void> }) {

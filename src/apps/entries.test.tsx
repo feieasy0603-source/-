@@ -115,12 +115,14 @@ describe('separate application entries', () => {
     expect(refresh).toHaveBeenCalledOnce()
   })
 
-  it('renders a domain removal confirmation that retains Aliyun data', () => {
+  it('renders source-neutral local-only domain removal confirmation', () => {
     const removable = { ...createDemoState().domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
     const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy={false} error="" onClose={() => undefined} onConfirm={async () => undefined} />)
 
     expect(confirmation).toContain(`移出 ${removable.name}`)
+    expect(confirmation).toContain('只会从平台域名池移除；不会删除任何远端域名或线上解析记录。')
     expect(confirmation).toContain('不会删除任何远端域名或线上解析记录')
+    expect(confirmation).not.toContain('从所属阿里云账号重新勾选导入')
     expect(confirmation).toContain('取消')
     expect(confirmation).toContain('确认移出')
   })
