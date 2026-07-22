@@ -41,6 +41,10 @@ describe('domain asset removal', () => {
 
     await removeDomainAsset(db, 'domain/remove-me', 3)
 
+    const lockIndex = sql.findIndex(statement => statement.includes('GET_LOCK'))
+    const lockedDomainIndex = sql.findIndex(statement => statement.includes('FOR UPDATE'))
+    expect(lockIndex).toBeGreaterThanOrEqual(0)
+    expect(lockIndex).toBeLessThan(lockedDomainIndex)
     expect(sql.find(statement => statement.includes('FROM domains d'))).toContain('FOR UPDATE')
     expect(sql.some(statement => statement.startsWith('DELETE FROM domains'))).toBe(true)
     expect(sql.some(statement => statement.includes('INSERT INTO audit_logs'))).toBe(true)

@@ -423,16 +423,37 @@ describe.sequential('MySQL-backed portal workflow', () => {
 
     const syncing = barrierAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send().then(response => response)
     await entered.promise
-    const removing = barrierAdmin.delete('/api/domains/domain-remove-barrier').then(response => response)
-    release.resolve()
-
+    const deleteLockAttempted = deferred()
+    const originalGetConnection = pool.getConnection.bind(pool)
+    const getConnection = vi.spyOn(pool, 'getConnection').mockImplementation(async () => {
+      const connection = await originalGetConnection()
+      const originalQuery = connection.query.bind(connection)
+      connection.query = (async (statement: string, ...values: unknown[]) => {
+        if (statement.includes('GET_LOCK')) deleteLockAttempted.resolve()
+        return originalQuery(statement, ...values)
+      }) as typeof connection.query
+      return connection
+    })
+    let removalSettled = false
     try {
+      const removing = barrierAdmin.delete('/api/domains/domain-remove-barrier').then(response => {
+        removalSettled = true
+        return response
+      })
+      await deleteLockAttempted.promise
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(removalSettled).toBe(false)
+      release.resolve()
+
       const [synced, removed] = await Promise.all([syncing, removing])
       expect([synced.status, removed.status]).toEqual([200, 204])
+      expect(removalSettled).toBe(true)
       const [removedRows] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM domains WHERE public_id='domain-remove-barrier'")
       expect(removedRows).toEqual([])
       expect(provider.zones.some(zone => zone.remoteId === 'zone-remove-barrier')).toBe(true)
     } finally {
+      release.resolve()
+      getConnection.mockRestore()
       provider.listZones = async () => provider.zones
       await pool.query("DELETE FROM domains WHERE public_id='domain-remove-barrier'")
     }
