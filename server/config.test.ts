@@ -7,6 +7,11 @@ const productionEnv = {
   MYSQL_URL: 'mysql://user:password@127.0.0.1:3306/chengyu_dns',
   SESSION_SECRET: 'a-session-secret-that-is-at-least-32-characters',
 }
+const validProductionEnv = {
+  ...productionEnv,
+  CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ v1: validKey }),
+  CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID: 'v1',
+}
 
 describe('credential encryption configuration', () => {
   it('allows an empty key ring in development', () => {
@@ -44,5 +49,20 @@ describe('credential encryption configuration', () => {
 
   it('requires a configured active key in production startup validation', () => {
     expect(() => assertDatabaseConfig(loadConfig(productionEnv))).toThrow('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
+  })
+
+  it.each([
+    [{ ...validProductionEnv, SMTP_FROM: 'DNS <dns@example.com>' }],
+    [{ ...validProductionEnv, SMTP_HOST: 'smtp.example.com' }],
+  ])('requires SMTP host and sender configuration in production', env => {
+    expect(() => assertDatabaseConfig(loadConfig(env))).toThrow('SMTP_HOST and SMTP_FROM must be configured in production')
+  })
+
+  it('accepts SMTP host and sender configuration in production without SMTP authentication', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, SMTP_HOST: 'smtp.example.com', SMTP_FROM: 'DNS <dns@example.com>' }))).not.toThrow()
+  })
+
+  it('allows development startup without SMTP configuration', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ NODE_ENV: 'development', MYSQL_URL: productionEnv.MYSQL_URL }))).not.toThrow()
   })
 })

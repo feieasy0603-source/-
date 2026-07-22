@@ -66,4 +66,5 @@ export function assertDatabaseConfig(config: ServerConfig): void {
   if (!config.mysqlUrl) throw new Error('MYSQL_URL is required')
   if (config.isProduction && config.sessionSecret.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters in production')
   if (config.isProduction && !Object.hasOwn(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
+  if (config.isProduction && (!config.smtpHost || !config.smtpFrom)) throw new Error('SMTP_HOST and SMTP_FROM must be configured in production')
 }

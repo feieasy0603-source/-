@@ -298,6 +298,7 @@ export class MySqlDnsProviderResolver implements DnsProviderResolver {
     if (!source) throw new ApiError(404, 'SOURCE_NOT_FOUND', '域名来源不存在')
     if (source.provider !== 'aliyun') throw new ApiError(409, 'SOURCE_UNMANAGED', '该域名来源不受阿里云账号管理')
     if (source.status === 'disabled') throw new ApiError(409, 'SOURCE_DISABLED', '阿里云账号已停用')
+    if (source.status !== 'connected') throw new ApiError(409, 'SOURCE_UNAVAILABLE', '阿里云账号暂不可用')
     const credentials = this.vault.decrypt(envelope(source))
     return work(this.factory(credentials.accessKeyId, credentials.accessKeySecret))
   }

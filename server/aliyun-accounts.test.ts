@@ -230,6 +230,26 @@ describe('DNS provider resolver', () => {
     expect(connection.release).toHaveBeenCalledOnce()
   })
 
+  it('rejects unavailable sources before decrypting credentials or invoking DNS work', async () => {
+    const { db, connection, queries } = resolverDb({ status: 'error' })
+    const decrypt = vi.spyOn(vault, 'decrypt')
+    const factory = vi.fn(() => provider())
+    const work = vi.fn(async () => undefined)
+    const resolver = new MySqlDnsProviderResolver(db, vault, factory)
+
+    await expect(resolver.withDomainProvider(42, work)).rejects.toMatchObject({
+      status: 409,
+      code: 'SOURCE_UNAVAILABLE',
+      message: '阿里云账号暂不可用',
+    })
+
+    expect(decrypt).not.toHaveBeenCalled()
+    expect(factory).not.toHaveBeenCalled()
+    expect(work).not.toHaveBeenCalled()
+    expect(queries.at(-1)).toContain('RELEASE_LOCK')
+    expect(connection.release).toHaveBeenCalledOnce()
+  })
+
   it('holds the source lock through the callback and releases it before the connection', async () => {
     const { db, connection, queries } = resolverDb()
     const resolver = new MySqlDnsProviderResolver(db, vault, () => provider())
