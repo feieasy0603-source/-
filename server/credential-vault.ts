@@ -8,10 +8,10 @@ function unavailable(): ApiError {
   return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用')
 }
 
-function decodeKey(value: unknown): Buffer | null {
+function decodeBase64(value: unknown, expectedLength?: number): Buffer | null {
   if (typeof value !== 'string') return null
-  const key = Buffer.from(value, 'base64')
-  return key.length === 32 && key.toString('base64') === value ? key : null
+  const decoded = Buffer.from(value, 'base64')
+  return decoded.toString('base64') === value && (expectedLength === undefined || decoded.length === expectedLength) ? decoded : null
 }
 
 function credentials(value: unknown): value is AliyunCredentials {
@@ -26,7 +26,7 @@ export class CredentialVault {
   constructor(encodedKeys: Record<string, string>, private readonly activeKeyId: string) {
     this.keys = new Map()
     for (const [keyId, encodedKey] of Object.entries(encodedKeys)) {
-      const key = decodeKey(encodedKey)
+      const key = decodeBase64(encodedKey, 32)
       if (!key) throw new Error('CREDENTIAL_ENCRYPTION_KEYS contains an invalid key')
       this.keys.set(keyId, key)
     }
@@ -45,10 +45,13 @@ export class CredentialVault {
     try {
       if (!envelope || typeof envelope !== 'object') throw new Error('invalid envelope')
       const key = this.keys.get(envelope.keyId)
-      if (!key || typeof envelope.ciphertext !== 'string' || typeof envelope.iv !== 'string' || typeof envelope.authTag !== 'string') throw new Error('invalid envelope')
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64'))
-      decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'))
-      const value = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]).toString('utf8'))
+      const ciphertext = decodeBase64(envelope.ciphertext)
+      const iv = decodeBase64(envelope.iv, 12)
+      const authTag = decodeBase64(envelope.authTag, 16)
+      if (!key || !ciphertext || !iv || !authTag) throw new Error('invalid envelope')
+      const decipher = createDecipheriv('aes-256-gcm', key, iv)
+      decipher.setAuthTag(authTag)
+      const value = JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'))
       if (!credentials(value)) throw new Error('invalid credentials')
       return value
     } catch {

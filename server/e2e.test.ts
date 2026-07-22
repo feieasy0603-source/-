@@ -238,3 +238,50 @@ describe.sequential('007 Aliyun credential migration', () => {
     expect(relationships).toEqual([{ public_id: 'environment-available', source: 'legacy-environment' }, { public_id: 'manual-available', source: 'legacy-manual' }])
   })
 })
+
+describe.sequential('007 Aliyun credential migration duplicate preflight', () => {
+  const duplicateDatabase = `${sourceDatabase}_migration_duplicate_test`
+  const duplicateUrl = new URL(sourceUrl); duplicateUrl.pathname = `/${duplicateDatabase}`
+  let duplicatePool: Pool
+
+  beforeAll(async () => {
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${duplicateDatabase}\``)
+    await root.query(`CREATE DATABASE \`${duplicateDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+    await root.end()
+    duplicatePool = createDbPool(duplicateUrl.toString())
+    const files = (await readdir(fileURLToPath(new URL('./migrations', import.meta.url)))).filter(file => /^00[1-6]_.*\.sql$/.test(file))
+    await migrate(duplicatePool, files)
+    await duplicatePool.query("INSERT INTO domain_sources (public_id, provider, name, config_summary, status) VALUES ('duplicate-environment', 'aliyun', '重复来源', JSON_OBJECT('credentials', 'environment'), 'connected'), ('duplicate-manual', 'manual', '重复来源', JSON_OBJECT('managed', 'platform'), 'connected')")
+    await duplicatePool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, error_source) VALUES ('duplicate-environment-domain', (SELECT id FROM domain_sources WHERE public_id='duplicate-environment'), 'duplicate-environment-domain', 'environment-duplicate.test', 'available', NULL), ('duplicate-manual-domain', (SELECT id FROM domain_sources WHERE public_id='duplicate-manual'), 'duplicate-manual-domain', 'manual-duplicate.test', 'assigned', NULL)")
+  }, 30_000)
+
+  afterAll(async () => {
+    if (duplicatePool) await duplicatePool.end()
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${duplicateDatabase}\``)
+    await root.end()
+  })
+
+  it('stops before reclassifying effective duplicate source labels', async () => {
+    let migrationError: unknown
+    try {
+      await migrate(duplicatePool, ['007_aliyun_source_credentials.sql'])
+    } catch (error) {
+      migrationError = error
+    }
+
+    expect(migrationError).toMatchObject({ code: 'ER_DUP_ENTRY' })
+    expect(String(migrationError)).toContain('duplicate (provider, name) source labels block migration 007')
+    const [sources] = await duplicatePool.query<(mysql.RowDataPacket & { public_id: string; provider: string; status: string })[]>('SELECT public_id, provider, status FROM domain_sources ORDER BY public_id')
+    expect(sources).toEqual([
+      { public_id: 'duplicate-environment', provider: 'aliyun', status: 'connected' },
+      { public_id: 'duplicate-manual', provider: 'manual', status: 'connected' },
+    ])
+    const [domains] = await duplicatePool.query<(mysql.RowDataPacket & { public_id: string; source: string; status: string; error_source: string | null })[]>('SELECT d.public_id, s.public_id AS source, d.status, d.error_source FROM domains d JOIN domain_sources s ON s.id=d.source_id ORDER BY d.public_id')
+    expect(domains).toEqual([
+      { public_id: 'duplicate-environment-domain', source: 'duplicate-environment', status: 'available', error_source: null },
+      { public_id: 'duplicate-manual-domain', source: 'duplicate-manual', status: 'assigned', error_source: null },
+    ])
+  })
+})
