@@ -3,9 +3,9 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql
 import { withSourceOperationLock } from '../aliyun-accounts.js'
 import { ApiError } from '../errors.js'
 
-interface SourceLookup extends RowDataPacket { source_id: number; provider: string }
+interface SourceLookup extends RowDataPacket { source_id: number; provider: string; source_status: string }
 interface LockedDomain extends RowDataPacket {
-  id: number; source_id: number; provider: string; name: string
+  id: number; source_id: number; provider: string; source_status: string; name: string
   customer_id: number | null; subscription_id: number | null
 }
 interface Dependencies extends RowDataPacket {
@@ -19,6 +19,10 @@ const blockers: Array<[keyof Dependencies, string]> = [
   ['has_requests', 'DNS 申请'], ['has_records', '解析记录'],
 ]
 
+function removableSource(provider: string, status: string) {
+  return provider === 'aliyun' || (provider === 'manual' && status === 'disabled')
+}
+
 const dependencySql = `
   SELECT EXISTS(SELECT 1 FROM orders WHERE domain_id=?) AS has_orders,
          EXISTS(SELECT 1 FROM subscriptions WHERE domain_id=?) AS has_subscriptions,
@@ -31,13 +35,13 @@ async function removeOnConnection(connection: PoolConnection, publicId: string, 
   await connection.beginTransaction()
   try {
     const [rows] = await connection.query<LockedDomain[]>(
-      `SELECT d.id, d.source_id, d.name, d.customer_id, d.subscription_id, s.provider
+      `SELECT d.id, d.source_id, d.name, d.customer_id, d.subscription_id, s.provider, s.status AS source_status
        FROM domains d JOIN domain_sources s ON s.id=d.source_id
        WHERE d.public_id=? LIMIT 1 FOR UPDATE`, [publicId])
     const domain = rows[0]
     if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '域名不存在')
     if (domain.source_id !== sourceId) throw new ApiError(409, 'DOMAIN_SOURCE_CHANGED', '域名来源正在变更，请稍后重试')
-    if (domain.provider !== 'aliyun') throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名可以移出域名池')
+    if (!removableSource(domain.provider, domain.source_status)) throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名或已停用的手动域名可以移出域名池')
     if (domain.customer_id || domain.subscription_id) throw new ApiError(409, 'DOMAIN_IN_USE', '域名仍有关联客户或订阅，不能移除')
 
     const [dependencies] = await connection.query<Dependencies[]>(dependencySql, [domain.id, domain.id, domain.id, domain.id, domain.id, domain.id])
@@ -55,10 +59,10 @@ async function removeOnConnection(connection: PoolConnection, publicId: string, 
 }
 
 export async function removeDomainAsset(db: Pool, publicId: string, actorId: number | null): Promise<void> {
-  const [rows] = await db.query<SourceLookup[]>('SELECT d.source_id, s.provider FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id=? LIMIT 1', [publicId])
+  const [rows] = await db.query<SourceLookup[]>('SELECT d.source_id, s.provider, s.status AS source_status FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id=? LIMIT 1', [publicId])
   const domain = rows[0]
   if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '域名不存在')
-  if (domain.provider !== 'aliyun') throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名可以移出域名池')
+  if (!removableSource(domain.provider, domain.source_status)) throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名或已停用的手动域名可以移出域名池')
   await withSourceOperationLock(db, domain.source_id, connection => removeOnConnection(connection, publicId, domain.source_id, actorId))
 }
 
