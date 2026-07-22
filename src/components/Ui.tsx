@@ -3,7 +3,7 @@ import { AlertTriangle, Check, LoaderCircle, X } from 'lucide-react'
 
 export function Button({ variant = 'secondary', loading, icon, children, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; loading?: boolean; icon?: ReactNode }) {
   return (
-    <button className={`button button--${variant} ${className}`} disabled={loading || props.disabled} {...props}>
+    <button className={`button button--${variant} ${className}`} {...props} disabled={Boolean(loading || props.disabled)}>
       {loading ? <LoaderCircle className="spin" size={16} /> : icon}
       {children}
     </button>

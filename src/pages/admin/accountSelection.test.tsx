@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { AliyunAccount, AliyunZoneChoice, ImportDomainsResult } from '../../domain/types'
 import { ImportDomainsModal } from './AdminDomains'
-import { acceptsZoneResponse, formatImportIssues, mutateThenRefresh } from './accountSelection'
+import { acceptsZoneResponse, formatImportIssues, mutateThenRefresh, remainingSelectedZoneIds } from './accountSelection'
 
 const account: AliyunAccount = { id: 'account-1', name: '生产账号', status: 'connected', maskedAccessKeyId: 'LTAI****1234', domainCount: 0 }
 const zones: AliyunZoneChoice[] = [
@@ -19,9 +19,9 @@ describe('account selection safeguards', () => {
 
   it('formats every partial import issue with the conflicting owner', () => {
     const result: ImportDomainsResult = {
-      imported: ['zone-1'],
+      imported: ['example.com'],
       reconnected: [],
-      alreadyImported: ['zone-2'],
+      alreadyImported: ['taken.com'],
       conflicts: [{ remoteId: 'zone-3', name: 'conflict.com', sourceName: '共享账号' }],
     }
 
@@ -29,6 +29,17 @@ describe('account selection safeguards', () => {
       'taken.com：已导入',
       'conflict.com：已由共享账号导入',
     ])
+  })
+
+  it('removes completed zone IDs while retaining failed selections from name-shaped results', () => {
+    const result: ImportDomainsResult = {
+      imported: ['example.com'],
+      reconnected: [],
+      alreadyImported: ['taken.com'],
+      conflicts: [],
+    }
+
+    expect([...remainingSelectedZoneIds(new Set(['zone-1', 'zone-2']), result, zones)]).toEqual(['zone-2'])
   })
 
   it('keeps a successful mutation resolved when its refresh fails', async () => {

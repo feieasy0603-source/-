@@ -2,7 +2,7 @@ import { CirclePlus, CloudDownload, ExternalLink, MoreHorizontal, Pencil, Power,
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AliyunAccount, AliyunZoneChoice, ImportDomainsResult, PlatformState } from '../../domain/types'
 import { Badge, Button, EmptyState, Field, Modal } from '../../components/Ui'
-import { acceptsZoneResponse, formatImportIssues } from './accountSelection'
+import { acceptsZoneResponse, formatImportIssues, remainingSelectedZoneIds } from './accountSelection'
 
 export const IMPORT_PAGE_SIZE = 25
 
@@ -164,8 +164,7 @@ export function ImportDomainsModal({ account, zones, loading, error, onClose, on
       const importResult = await onImport([...selected])
       const issues = formatImportIssues(importResult, zones)
       if (issues.length) {
-        const completed = new Set([...importResult.imported, ...importResult.reconnected])
-        setSelected(current => new Set([...current].filter(remoteId => !completed.has(remoteId))))
+        setSelected(current => remainingSelectedZoneIds(current, importResult, zones))
         setImportIssues(issues)
         return
       }

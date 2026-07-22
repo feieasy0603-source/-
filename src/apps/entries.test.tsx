@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { Modal } from '../components/Ui'
+import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { PortalOrder } from '../domain/types'
 import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
@@ -40,6 +40,12 @@ describe('separate application entries', () => {
     const html = renderToStaticMarkup(<Modal title="测试对话框" onClose={() => undefined}>内容</Modal>)
     expect(html).toContain('<dialog')
     expect(html).toContain('aria-labelledby=')
+  })
+
+  it('keeps loading buttons disabled when callers pass disabled false', () => {
+    const html = renderToStaticMarkup(<Button loading disabled={false}>保存</Button>)
+
+    expect(html).toContain('disabled=""')
   })
 
   it('detects only pending orders with an active countdown', () => {
