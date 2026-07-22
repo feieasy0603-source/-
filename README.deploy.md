@@ -29,8 +29,8 @@ MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chen
 SESSION_SECRET=replace-with-at-least-32-random-characters
 ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=replace-with-a-strong-initial-password
-ALIYUN_ACCESS_KEY_ID=your-access-key-id
-ALIYUN_ACCESS_KEY_SECRET=your-access-key-secret
+CREDENTIAL_ENCRYPTION_KEYS={"v1":"replace-with-generated-base64-key"}
+CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID=v1
 PUBLIC_BASE_URL=https://dns.example.com
 ALIPAY_APP_ID=your-app-id
 ALIPAY_PRIVATE_KEY=your-pkcs8-private-key
@@ -48,6 +48,14 @@ SMTP_FROM=澄域 DNS <dns@example.com>
 ```bash
 openssl rand -hex 32
 ```
+
+使用以下命令生成凭据加密密钥：
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+```
+
+Rotate credentials by adding the new and old key to the JSON map, setting the new active ID, re-saving account credentials through the admin UI, then removing the old key only after no credential row references it.
 
 阿里云 RAM 用户只授予云解析所需操作：`DescribeDomains`、`DescribeDomainRecords`、`AddDomainRecord`、`UpdateDomainRecord` 和 `DeleteDomainRecord`。不要使用主账号 AccessKey。
 

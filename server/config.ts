@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { CredentialVault } from './credential-vault.js'
 
 export interface ServerConfig {
   port: number
@@ -8,8 +9,8 @@ export interface ServerConfig {
   sessionSecret: string
   adminEmail: string
   adminPassword: string
-  aliyunAccessKeyId: string
-  aliyunAccessKeySecret: string
+  credentialEncryptionKeys: Record<string, string>
+  credentialEncryptionActiveKeyId: string
   isProduction: boolean
   publicBaseUrl?: string
   alipayAppId?: string
@@ -26,6 +27,10 @@ export interface ServerConfig {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const mysqlUrl = env.MYSQL_URL ?? ''
   const sessionSecret = env.SESSION_SECRET ?? ''
+  const credentialEncryptionKeys = parseCredentialEncryptionKeys(env.CREDENTIAL_ENCRYPTION_KEYS)
+  const credentialEncryptionActiveKeyId = env.CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID ?? ''
+  new CredentialVault(credentialEncryptionKeys, credentialEncryptionActiveKeyId)
+  if ((Object.keys(credentialEncryptionKeys).length || credentialEncryptionActiveKeyId) && !Object.hasOwn(credentialEncryptionKeys, credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
   return {
     port: Number(env.PORT ?? 4173),
     host: env.HOST ?? '127.0.0.1',
@@ -34,8 +39,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sessionSecret,
     adminEmail: env.ADMIN_EMAIL ?? 'admin@example.com',
     adminPassword: env.ADMIN_PASSWORD ?? 'change-me-on-first-login',
-    aliyunAccessKeyId: env.ALIYUN_ACCESS_KEY_ID ?? '',
-    aliyunAccessKeySecret: env.ALIYUN_ACCESS_KEY_SECRET ?? '',
+    credentialEncryptionKeys,
+    credentialEncryptionActiveKeyId,
     isProduction: env.NODE_ENV === 'production',
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://127.0.0.1:${Number(env.PORT ?? 4173)}`,
     alipayAppId: env.ALIPAY_APP_ID ?? '',
@@ -46,7 +51,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
 }
 
+function parseCredentialEncryptionKeys(value: string | undefined): Record<string, string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value ?? '{}')
+  } catch {
+    throw new Error('CREDENTIAL_ENCRYPTION_KEYS must be a JSON object')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('CREDENTIAL_ENCRYPTION_KEYS must be a JSON object')
+  return parsed as Record<string, string>
+}
+
 export function assertDatabaseConfig(config: ServerConfig): void {
   if (!config.mysqlUrl) throw new Error('MYSQL_URL is required')
   if (config.isProduction && config.sessionSecret.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters in production')
+  if (config.isProduction && !Object.hasOwn(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
 }

@@ -31,16 +31,16 @@ const serverUrl = new URL(sourceUrl); serverUrl.pathname = ''
 const testUrl = new URL(sourceUrl); testUrl.pathname = `/${testDatabase}`
 let pool: Pool
 
-async function migrate(db: Pool) {
+async function migrate(db: Pool, selectedFiles?: string[]) {
   const directory = fileURLToPath(new URL('./migrations', import.meta.url)); const files = (await readdir(directory)).filter(file => /^\d+_.+\.sql$/.test(file)).sort()
-  for (const file of files) { const sql = await readFile(join(directory, file), 'utf8'); for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement) }
+  for (const file of selectedFiles ? files.filter(file => selectedFiles.includes(file)) : files) { const sql = await readFile(join(directory, file), 'utf8'); for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement) }
 }
 
 describe.sequential('MySQL-backed portal workflow', () => {
   const codes = new Map<string, string>(); const dns = new MemoryDnsProvider(); const keys = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   let app: ReturnType<typeof createApp>
   let admin: ReturnType<typeof request.agent>; let first: ReturnType<typeof request.agent>; let second: ReturnType<typeof request.agent>
-  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
+  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
 
   beforeAll(async () => {
     const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.query(`CREATE DATABASE \`${testDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); await root.end()
@@ -183,5 +183,58 @@ describe.sequential('MySQL-backed portal workflow', () => {
     await pool.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [zone.id])
     expect((await admin.post('/api/domains/sync')).status).toBe(200)
     expect(await findAliyunZone()).toMatchObject({ status: 'error', error_source: 'dns' })
+  })
+})
+
+describe.sequential('007 Aliyun credential migration', () => {
+  const migrationDatabase = `${sourceDatabase}_migration_test`
+  const migrationUrl = new URL(sourceUrl); migrationUrl.pathname = `/${migrationDatabase}`
+  let migrationPool: Pool
+
+  beforeAll(async () => {
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${migrationDatabase}\``)
+    await root.query(`CREATE DATABASE \`${migrationDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+    await root.end()
+    migrationPool = createDbPool(migrationUrl.toString())
+    const files = (await readdir(fileURLToPath(new URL('./migrations', import.meta.url)))).filter(file => /^00[1-6]_.*\.sql$/.test(file))
+    await migrate(migrationPool, files)
+    await migrationPool.query("INSERT INTO domain_sources (public_id, provider, name, config_summary, status) VALUES ('legacy-environment', 'aliyun', '旧环境账号', JSON_OBJECT('credentials', 'environment'), 'connected'), ('legacy-manual', 'manual', '旧手动清单', JSON_OBJECT('managed', 'platform'), 'connected')")
+    await migrationPool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, error_source) VALUES ('environment-available', (SELECT id FROM domain_sources WHERE public_id='legacy-environment'), 'environment-available', 'environment-available.test', 'available', NULL), ('environment-assigned', (SELECT id FROM domain_sources WHERE public_id='legacy-environment'), 'environment-assigned', 'environment-assigned.test', 'assigned', NULL), ('environment-dns-error', (SELECT id FROM domain_sources WHERE public_id='legacy-environment'), 'environment-dns-error', 'environment-dns-error.test', 'error', 'dns'), ('manual-available', (SELECT id FROM domain_sources WHERE public_id='legacy-manual'), 'manual-available', 'manual-available.test', 'available', NULL), ('manual-assigned', (SELECT id FROM domain_sources WHERE public_id='legacy-manual'), 'manual-assigned', 'manual-assigned.test', 'assigned', NULL), ('manual-dns-error', (SELECT id FROM domain_sources WHERE public_id='legacy-manual'), 'manual-dns-error', 'manual-dns-error.test', 'error', 'dns')")
+  }, 30_000)
+
+  afterAll(async () => {
+    if (migrationPool) await migrationPool.end()
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${migrationDatabase}\``)
+    await root.end()
+  })
+
+  it('reclassifies legacy sources while preserving assigned and DNS-error inventory', async () => {
+    await migrate(migrationPool, ['007_aliyun_source_credentials.sql'])
+
+    const [sources] = await migrationPool.query<(mysql.RowDataPacket & { public_id: string; provider: string; status: string; last_error: string | null })[]>('SELECT public_id, provider, status, last_error FROM domain_sources WHERE public_id IN (?, ?) ORDER BY public_id', ['legacy-environment', 'legacy-manual'])
+    expect(sources).toEqual([
+      expect.objectContaining({ public_id: 'legacy-environment', provider: 'manual', status: 'disabled', last_error: '请在管理端添加阿里云账号并重新选择域名' }),
+      expect.objectContaining({ public_id: 'legacy-manual', provider: 'manual', status: 'connected', last_error: null }),
+    ])
+
+    const [domains] = await migrationPool.query<(mysql.RowDataPacket & { public_id: string; source_id: number; status: string; error_source: string | null })[]>('SELECT public_id, source_id, status, error_source FROM domains WHERE public_id LIKE ? ORDER BY public_id', ['%-available'])
+    expect(domains).toEqual([
+      expect.objectContaining({ public_id: 'environment-available', status: 'error', error_source: 'sync' }),
+      expect.objectContaining({ public_id: 'manual-available', status: 'error', error_source: 'sync' }),
+    ])
+
+    const [preserved] = await migrationPool.query<(mysql.RowDataPacket & { public_id: string; status: string; error_source: string | null })[]>('SELECT public_id, status, error_source FROM domains WHERE public_id IN (?, ?, ?, ?) ORDER BY public_id', ['environment-assigned', 'environment-dns-error', 'manual-assigned', 'manual-dns-error'])
+    expect(preserved).toEqual([
+      { public_id: 'environment-assigned', status: 'assigned', error_source: null },
+      { public_id: 'environment-dns-error', status: 'error', error_source: 'dns' },
+      { public_id: 'manual-assigned', status: 'assigned', error_source: null },
+      { public_id: 'manual-dns-error', status: 'error', error_source: 'dns' },
+    ])
+    const [saleable] = await migrationPool.query<mysql.RowDataPacket[]>('SELECT public_id FROM domains WHERE public_id IN (?, ?) AND status = ?', ['environment-available', 'manual-available', 'available'])
+    expect(saleable).toEqual([])
+    const [relationships] = await migrationPool.query<(mysql.RowDataPacket & { public_id: string; source: string })[]>('SELECT d.public_id, s.public_id AS source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id IN (?, ?) ORDER BY d.public_id', ['environment-available', 'manual-available'])
+    expect(relationships).toEqual([{ public_id: 'environment-available', source: 'legacy-environment' }, { public_id: 'manual-available', source: 'legacy-manual' }])
   })
 })

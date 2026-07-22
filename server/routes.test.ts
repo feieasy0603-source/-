@@ -40,8 +40,8 @@ describe('API boundary', () => {
       sessionSecret: 'test-session-secret',
       adminEmail: 'admin@example.com',
       adminPassword: 'unused-password',
-      aliyunAccessKeyId: '',
-      aliyunAccessKeySecret: '',
+      credentialEncryptionKeys: {},
+      credentialEncryptionActiveKeyId: '',
       isProduction: false,
     } })
 
@@ -56,7 +56,7 @@ describe('API boundary', () => {
   it('lets a customer update auto-renewal only through the portal session', async () => {
     const queries: string[] = []
     const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool
-    const response = await request(createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } }))
+    const response = await request(createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } }))
       .patch('/api/portal/domains/namespaces/namespace-1/renewal').set('Cookie', 'chengyu_portal_session=portal-token').send({ enabled: false })
     expect(response.status).toBe(200)
     expect(queries.some(sql => sql.startsWith('UPDATE subscriptions'))).toBe(true)
@@ -83,7 +83,7 @@ describe('API boundary', () => {
       getConnection: async () => connection,
     } as unknown as Pool
     const dnsProvider = { listZones: async () => [{ remoteId: 'zone-current', name: 'current.example' }] } as unknown as DnsProvider
-    const app = createApp({ db, dnsProvider, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+    const app = createApp({ db, dnsProvider, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
 
     const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
 
@@ -93,6 +93,16 @@ describe('API boundary', () => {
     expect(staleUpdate?.sql).toContain("error_source='sync'")
     const currentUpsert = connectionQueries.find(item => item.sql.includes('ON DUPLICATE KEY UPDATE') && item.sql.includes('INSERT INTO domains'))
     expect(currentUpsert?.sql).toContain("error_source='dns'")
+  })
+
+  it('does not use legacy environment credentials for domain sync', async () => {
+    const db = { query: async (sql: string) => sql.includes('FROM sessions') ? [[{ admin_id: 1 }], []] : [[], []] } as unknown as Pool
+    const app = createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
+
+    const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(503)
+    expect(response.body.error.code).toBe('CREDENTIALS_UNAVAILABLE')
   })
 
   it('rolls back all local writes before compensating a failed admin DNS create', async () => {
@@ -198,7 +208,7 @@ describe('API boundary', () => {
         return [[], []]
       },
     } as unknown as Pool
-    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
     const forgot = (ip: string, email: string) => request(app).post('/api/portal/auth/forgot-password').set('X-Forwarded-For', ip).send({ email })
 
     expect((await forgot('198.51.100.10', 'customer@example.com')).status).toBe(202)
@@ -248,7 +258,7 @@ describe('API boundary', () => {
 
   it('limits verification emails per IP even when addresses vary', async () => {
     const db = { query: async () => [[], []] } as unknown as Pool
-    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', aliyunAccessKeyId: '', aliyunAccessKeySecret: '', isProduction: false } })
+    const app = createApp({ db, sendVerificationCode: async () => undefined, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
 
     for (let index = 0; index < 30; index += 1) {
       expect((await request(app).post('/api/portal/auth/forgot-password').set('X-Forwarded-For', '198.51.100.20').send({ email: `user-${index}@example.com` })).status).toBe(202)

@@ -3,7 +3,6 @@ import helmet from 'helmet'
 import type { Pool } from 'mysql2/promise'
 import { loadConfig, type ServerConfig } from './config.js'
 import { authRoutes, portalAuthRoutes, requireAdmin, requireUser } from './routes/auth.js'
-import { AliyunDnsProvider } from './aliyun-provider.js'
 import { ApiError } from './errors.js'
 import { customerRoutes } from './routes/customer.js'
 import { dnsRoutes } from './routes/dns.js'
@@ -13,6 +12,14 @@ import { adminGrantRoutes, portalGrantRoutes } from './routes/grants.js'
 import { AlipayProvider } from './payment/alipay.js'
 import { publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
 import { enqueueNotification } from './notifications/mailer.js'
+
+const unavailableProvider: DnsProvider = {
+  listZones: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
+  listRecords: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
+  createRecord: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
+  updateRecord: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
+  deleteRecord: async () => { throw new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用') },
+}
 import type { DnsProvider } from './provider.js'
 
 export interface AppOptions {
@@ -35,7 +42,7 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/portal/auth', portalAuthRoutes({ db: options.db, cookieSecure: config.isProduction, sessionSecret: config.sessionSecret, sendVerificationCode: options.sendVerificationCode ?? (async (email, purpose, code) => { if (options.db) await enqueueNotification(options.db, email, purpose, { code }) }) }))
   app.get('/api/portal/me', requireUser(options.db, config.sessionSecret), (request: Request & { userId?: number; customerId?: number }, response: Response) => response.json({ user: { id: request.userId, customerId: request.customerId } }))
   app.get('/api/me', requireAdmin(options.db, config.sessionSecret), (request: Request & { adminId?: number }, response: Response) => response.json({ user: { id: request.adminId } }))
-  const provider = options.dnsProvider ?? new AliyunDnsProvider(config.aliyunAccessKeyId, config.aliyunAccessKeySecret)
+  const provider = options.dnsProvider ?? unavailableProvider
   const baseUrl = (config.publicBaseUrl ?? `http://127.0.0.1:${config.port}`).replace(/\/$/, '')
   const alipay = config.alipayAppId && config.alipayPrivateKey && config.alipayPublicKey ? new AlipayProvider({ appId: config.alipayAppId, privateKey: config.alipayPrivateKey, alipayPublicKey: config.alipayPublicKey, gateway: config.alipayGateway ?? 'https://openapi.alipay.com/gateway.do', notifyUrl: `${baseUrl}/api/payments/alipay/callback`, returnUrl: `${baseUrl}/portal.html` }) : null
   app.use('/api/payments', publicPaymentRoutes(options.db, alipay))
