@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
-import type { PortalOrder } from '../domain/types'
+import type { DomainAsset, PlatformState, PortalOrder } from '../domain/types'
 import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
-import { AdminApp } from './AdminApp'
+import { AdminApp, removeDomainFromState } from './AdminApp'
+import { mutateThenRefresh } from '../pages/admin/accountSelection'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
 const portalData: PortalInitialData = {
@@ -80,14 +81,37 @@ describe('separate application entries', () => {
     expect(form).not.toContain('secret-a')
   })
 
-  it('blocks removal for obvious local domain associations', () => {
+  it('returns removal reasons for every local blocker', () => {
     const state = createDemoState()
     const removable = { ...state.domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+    const cases: Array<[string, PlatformState, DomainAsset, string | undefined]> = [
+      ['removable', state, removable, undefined],
+      ['non-Aliyun provider', state, { ...removable, sourceProvider: 'manual' }, '阿里云'],
+      ['direct customer', state, { ...removable, customerId: 'customer-1' }, '客户或订阅'],
+      ['direct subscription', state, { ...removable, subscriptionId: 'sub-1' }, '客户或订阅'],
+      ['order', { ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable, '订单'],
+      ['subscription', { ...state, subscriptions: [{ ...state.subscriptions[0], domainId: removable.id }] }, removable, '订阅'],
+      ['domain record count', state, { ...removable, recordCount: 1 }, '解析记录'],
+      ['state record', { ...state, records: [{ ...state.records[0], domainId: removable.id }] }, removable, '解析记录'],
+    ]
 
-    expect(domainRemovalReason(state, removable)).toBeUndefined()
-    expect(domainRemovalReason({ ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable)).toContain('订单')
-    expect(domainRemovalReason(state, { ...removable, sourceProvider: 'manual' })).toContain('阿里云')
-    expect(domainRemovalReason(state, { ...removable, recordCount: 1 })).toContain('解析记录')
+    for (const [, candidateState, candidateDomain, reason] of cases) {
+      if (reason) expect(domainRemovalReason(candidateState, candidateDomain)).toContain(reason)
+      else expect(domainRemovalReason(candidateState, candidateDomain)).toBeUndefined()
+    }
+  })
+
+  it('prunes a successfully removed domain and resolves after refresh failure', async () => {
+    const state = createDemoState()
+    const removable = { ...state.domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+    let currentState = { ...state, domains: [...state.domains, removable] }
+    const remove = vi.fn(async () => { currentState = removeDomainFromState(currentState, removable.id) })
+    const refresh = vi.fn().mockRejectedValue(new Error('列表刷新失败'))
+
+    await expect(mutateThenRefresh(remove, refresh)).resolves.toMatchObject({ refreshError: new Error('列表刷新失败') })
+    expect(currentState.domains.some(domain => domain.id === removable.id)).toBe(false)
+    expect(remove).toHaveBeenCalledOnce()
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('renders a domain removal confirmation that retains Aliyun data', () => {

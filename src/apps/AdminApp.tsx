@@ -29,6 +29,10 @@ const meta: Record<string, { title: string; subtitle: string }> = {
   plans: { title: '套餐计费', subtitle: '管理月付、年付默认价格与记录额度。' },
 }
 
+export function removeDomainFromState(state: PlatformState, domainId: string): PlatformState {
+  return { ...state, domains: state.domains.filter(domain => domain.id !== domainId) }
+}
+
 export function AdminApp({ initialState }: { initialState?: PlatformState }) {
   const [state, setState] = useState(() => initialState ?? loadState())
   const [authStatus, setAuthStatus] = useState<'checking' | 'offline' | 'unauthenticated' | 'authenticated'>(initialState ? 'offline' : 'checking')
@@ -49,7 +53,7 @@ export function AdminApp({ initialState }: { initialState?: PlatformState }) {
   async function syncAccount(account: AliyunAccount) { try { await accountMutation(() => api.syncAliyunAccount(account.id), `${account.name} 已同步`) } catch (error) { setToast(error instanceof Error ? error.message : '同步失败'); throw error } }
   async function loadZones(account: AliyunAccount): Promise<AliyunZoneChoice[]> { return api.listAliyunZones(account.id) }
   async function importDomains(account: AliyunAccount, remoteIds: string[]): Promise<ImportDomainsResult> { try { const outcome = await mutateThenRefresh(() => api.importAliyunDomains(account.id, remoteIds), refreshDomainAssets); setToast(outcome.refreshError ? `操作成功但列表刷新失败：${outcome.refreshError.message}` : `已导入 ${outcome.result.imported.length} 个，重连 ${outcome.result.reconnected.length} 个域名`); return outcome.result } catch (error) { setToast(error instanceof Error ? error.message : '域名导入失败'); throw error } }
-  async function removeDomain(domain: DomainAsset) { try { await api.removeDomainAsset(domain.id); setToast(`${domain.name} 已移出域名池`) } catch (error) { setToast(error instanceof Error ? error.message : '域名移除失败'); throw error } try { await refreshDomainAssets() } catch { setToast(`${domain.name} 已移出，但列表刷新失败，请重新进入域名资产`) } }
+  async function removeDomain(domain: DomainAsset) { try { const outcome = await mutateThenRefresh(async () => { await api.removeDomainAsset(domain.id); setState(current => removeDomainFromState(current, domain.id)) }, refreshDomainAssets); setToast(outcome.refreshError ? `${domain.name} 已移出，但列表刷新失败，请重新进入域名资产` : `${domain.name} 已移出域名池`) } catch (error) { setToast(error instanceof Error ? error.message : '域名移除失败'); throw error } }
   async function login(email: string, password: string) { setLoginError(''); try { await api.login(email, password); const [nextState, nextAccounts] = await Promise.all([api.getBootstrap(), api.listAliyunAccounts()]); setState(nextState); setAccounts(nextAccounts); setAuthStatus('authenticated') } catch (error) { setLoginError(error instanceof Error ? error.message : '登录失败，请重试') } }
   async function logout() { try { await api.logout() } finally { setAuthStatus('unauthenticated'); setState(createDemoState()); setPage('dashboard') } }
   async function grantAction(id: string, action: 'approve' | 'reject' | 'suspend' | 'revoke') { try { await api.updateRootGrant(id, action); const [nextGrants, nextState] = await Promise.all([api.getRootGrants(), api.getBootstrap()]); setGrants(nextGrants); setState(nextState); setToast('授权状态已更新') } catch (error) { setToast(error instanceof Error ? error.message : '授权操作失败') } }
