@@ -4,7 +4,7 @@ import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { PortalOrder } from '../domain/types'
 import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
-import { AccountEditorModal, AdminDomains, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
+import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp } from './AdminApp'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
@@ -70,7 +70,7 @@ describe('separate application entries', () => {
   })
 
   it('renders domain-pool and Aliyun-account tabs with password-only credential fields', () => {
-    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} />)
+    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
     const form = renderToStaticMarkup(<AccountEditorModal account={null} onClose={() => undefined} onSave={async () => undefined} />)
 
     expect(html).toContain('role="tablist"')
@@ -78,6 +78,26 @@ describe('separate application entries', () => {
     expect(html).toContain('阿里云账号')
     expect(form.match(/type="password"/g)).toHaveLength(2)
     expect(form).not.toContain('secret-a')
+  })
+
+  it('blocks removal for obvious local domain associations', () => {
+    const state = createDemoState()
+    const removable = { ...state.domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+
+    expect(domainRemovalReason(state, removable)).toBeUndefined()
+    expect(domainRemovalReason({ ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable)).toContain('订单')
+    expect(domainRemovalReason(state, { ...removable, sourceProvider: 'manual' })).toContain('阿里云')
+    expect(domainRemovalReason(state, { ...removable, recordCount: 1 })).toContain('解析记录')
+  })
+
+  it('renders a domain removal confirmation that retains Aliyun data', () => {
+    const removable = { ...createDemoState().domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+    const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy={false} error="" onClose={() => undefined} onConfirm={async () => undefined} />)
+
+    expect(confirmation).toContain(`移出 ${removable.name}`)
+    expect(confirmation).toContain('阿里云域名和线上解析记录不会被删除')
+    expect(confirmation).toContain('取消')
+    expect(confirmation).toContain('确认移出')
   })
 
   it('filters and selects only eligible choices on the current 25-row import page', () => {

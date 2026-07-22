@@ -28,6 +28,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     listAliyunZones: async (id: string) => (await request<{ zones: AliyunZoneChoice[] }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/zones`)).zones,
     importAliyunDomains: (id: string, remoteIds: string[]) => request<ImportDomainsResult>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/import`, { method: 'POST', body: JSON.stringify({ remoteIds }) }),
     syncAliyunAccount: (id: string) => request<{ synced: number; missing: number; conflicts: number }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
+    removeDomainAsset: (domainId: string) => request<void>(`/api/domains/${encodeURIComponent(domainId)}`, { method: 'DELETE' }),
     createOrder: (order: Order) => request<PlatformState>('/api/orders', { method: 'POST', body: JSON.stringify(order) }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
     confirmPayment: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/payment-confirm`, { method: 'POST' }),

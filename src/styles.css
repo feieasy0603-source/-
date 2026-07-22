@@ -224,7 +224,8 @@ td code { padding: 2px 5px; border-radius: 4px; color: oklch(0.31 0.03 172); bac
 .record-type { display: inline-grid; place-items: center; min-width: 48px; height: 25px; border-radius: 5px; color: var(--brand-deep); background: var(--brand-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 750; }
 .record-value { display: inline-block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 td small { display: block; margin-top: 3px; color: var(--muted); }
-.row-actions { display: flex; gap: 2px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+.row-actions > span { display: flex; }
 
 .plans-admin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .plan-editor { padding: 20px; }

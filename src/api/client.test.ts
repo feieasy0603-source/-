@@ -30,4 +30,13 @@ describe('frontend API client', () => {
     expect('syncDomains' in client).toBe(false)
     expect('addManualDomains' in client).toBe(false)
   })
+
+  it('removes a domain asset with an encoded DELETE request', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    const client = createApiClient(fetcher)
+
+    await client.removeDomainAsset('domain/a')
+
+    expect(fetcher).toHaveBeenCalledWith('/api/domains/domain%2Fa', expect.objectContaining({ method: 'DELETE' }))
+  })
 })
