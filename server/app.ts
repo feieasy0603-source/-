@@ -16,6 +16,7 @@ import { AliyunDnsProvider } from './aliyun-provider.js'
 import { CredentialVault } from './credential-vault.js'
 import { FixedDnsProviderResolver, MySqlAliyunAccountRepository, MySqlDnsProviderResolver } from './aliyun-accounts.js'
 import { domainSourceRoutes } from './routes/domain-sources.js'
+import { domainAssetRoutes } from './routes/domain-assets.js'
 
 import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver } from './provider.js'
 
@@ -60,6 +61,7 @@ export function createApp(options: AppOptions): Express {
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminGrantRoutes(options.db))
   app.use('/api/my', requireAdmin(options.db, config.sessionSecret), customerRoutes(options.db))
+  app.use('/api/domains', requireAdmin(options.db, config.sessionSecret), domainAssetRoutes(options.db))
   app.use('/api/domains', requireAdmin(options.db, config.sessionSecret), dnsRoutes(options.db, providerResolver))
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
     if (error instanceof ApiError) return response.status(error.status).json({ error: { code: error.code, message: error.message, ...(error.fields ? { fields: error.fields } : {}) } })

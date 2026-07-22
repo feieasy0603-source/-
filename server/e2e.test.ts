@@ -411,6 +411,53 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
   }, 30_000)
 
+  it('serializes local domain removal behind an in-flight provider-backed sync', async () => {
+    const entered = deferred()
+    const release = deferred()
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-remove-barrier', name: 'remove-barrier.example' }]
+    provider.listZones = async () => { entered.resolve(); await release.promise; return provider.zones }
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-remove-barrier',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-barrier','remove-barrier.example','available')")
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: () => provider }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const syncing = barrierAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send().then(response => response)
+    await entered.promise
+    const removing = barrierAdmin.delete('/api/domains/domain-remove-barrier').then(response => response)
+    release.resolve()
+
+    try {
+      const [synced, removed] = await Promise.all([syncing, removing])
+      expect([synced.status, removed.status]).toEqual([200, 204])
+      const [removedRows] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM domains WHERE public_id='domain-remove-barrier'")
+      expect(removedRows).toEqual([])
+      expect(provider.zones.some(zone => zone.remoteId === 'zone-remove-barrier')).toBe(true)
+    } finally {
+      provider.listZones = async () => provider.zones
+      await pool.query("DELETE FROM domains WHERE public_id='domain-remove-barrier'")
+    }
+  }, 30_000)
+
+  it('removes a local domain without calling its DNS provider', async () => {
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-remove-provider-free', name: 'remove-provider-free.example' }]
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-remove-provider-free',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-provider-free','remove-provider-free.example','available')")
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: () => provider }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    const providerMethods = [
+      vi.spyOn(provider, 'listZones'), vi.spyOn(provider, 'listRecords'),
+      vi.spyOn(provider, 'createRecord'), vi.spyOn(provider, 'updateRecord'),
+      vi.spyOn(provider, 'deleteRecord'),
+    ]
+
+    try {
+      expect((await barrierAdmin.delete('/api/domains/domain-remove-provider-free')).status).toBe(204)
+      for (const method of providerMethods) expect(method).not.toHaveBeenCalled()
+    } finally {
+      await pool.query("DELETE FROM domains WHERE public_id='domain-remove-provider-free'")
+    }
+  })
+
   it('routes admin, namespace, and root-grant DNS writes through the owning source', async () => {
     const [sources] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string })[]>("SELECT id, public_id FROM domain_sources WHERE public_id IN ('source-aliyun-a','source-aliyun-b')")
     const sourceA = sources.find(source => source.public_id === 'source-aliyun-a')!

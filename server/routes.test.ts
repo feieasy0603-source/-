@@ -6,6 +6,12 @@ import type { DnsProvider } from './provider.js'
 import { parseRecordPayload } from './routes/dns.js'
 
 describe('API boundary', () => {
+  it('requires administrator authentication to remove a domain asset', async () => {
+    const response = await request(createApp({ db: null })).delete('/api/domains/domain-1')
+    expect(response.status).toBe(401)
+    expect(response.body.error.code).toBe('UNAUTHORIZED')
+  })
+
   it('returns a consistent unauthorized response', async () => {
     const response = await request(createApp({ db: null })).get('/api/me')
     expect(response.status).toBe(401)
