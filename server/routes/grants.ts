@@ -2,9 +2,9 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { Router as createRouter, type Request } from 'express'
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-change.js'
-import { dnsTransaction, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
+import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
-import type { DnsProvider, RemoteZone } from '../provider.js'
+import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
 type PortalRequest = Request & { customerId?: number; userId?: number }
@@ -13,7 +13,7 @@ interface GrantRecordRow extends RowDataPacket { id: number; public_id: string; 
 function owner(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
 function routeParam(value: string | string[]): string { const result = Array.isArray(value) ? value[0] : value; if (!result) throw new ApiError(400, 'INVALID_ROUTE_PARAMETER', '路由参数无效'); return result }
 
-export function portalGrantRoutes(db: Pool | null, provider: DnsProvider) {
+export function portalGrantRoutes(db: Pool | null, providers: DnsProviderResolver) {
   const router = createRouter(); const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
   router.get('/', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query('SELECT g.public_id AS id, d.public_id AS domainId, d.name AS domainName, g.status, g.use_case AS useCase, g.contact, g.cycle, g.payment_method AS paymentMethod, g.reviewed_at AS reviewedAt, g.created_at AS createdAt FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id WHERE g.customer_id=? ORDER BY g.created_at DESC', [owner(request)]); response.json(rows) } catch (error) { next(error) } })
   router.post('/', async (request: PortalRequest, response, next) => {
@@ -36,24 +36,24 @@ export function portalGrantRoutes(db: Pool | null, provider: DnsProvider) {
     } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }
   })
   router.get('/:grantId/records', async (request: PortalRequest, response, next) => { try { const grant = await activeGrant(requireDb(), routeParam(request.params.grantId), owner(request)); const [rows] = await requireDb().query('SELECT public_id AS id, type, host, value, ttl, priority, enabled, updated_at AS updatedAt FROM dns_records WHERE domain_id=? AND namespace_id IS NULL ORDER BY updated_at DESC', [grant.domain_id]); response.json({ domain: { name: grant.domain_name }, records: rows }) } catch (error) { next(error) } })
-  router.post('/:grantId/records', async (request: PortalRequest, response, next) => { try { const database = requireDb(); const grant = await activeGrant(database, routeParam(request.params.grantId), owner(request)); const input = parseRecordPayload(request.body ?? {}); const publicId = `record-${randomUUID()}`; const record = await compensateCreate({ provider, zone: zone(grant), input, persist: remote => dnsTransaction(database, async connection => { await connection.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'platform', ?)", [publicId, grant.domain_id, remote.remoteId, input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId]); return { id: publicId, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [grant.domain_id]) } }); response.status(201).json({ record }) } catch (error) { next(error) } })
+  router.post('/:grantId/records', async (request: PortalRequest, response, next) => { try { const database = requireDb(); const grantId = routeParam(request.params.grantId); const initial = await activeGrant(database, grantId, owner(request)); const input = parseRecordPayload(request.body ?? {}); const record = await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, dnsCreateLockId(initial.domain_id, input.type, input.host), async connection => { const grant = await activeGrant(connection, grantId, owner(request)); const publicId = `record-${randomUUID()}`; return compensateCreate({ provider, zone: zone(grant), input, persist: remote => dnsTransactionOnConnection(connection, async local => { await local.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'platform', ?)", [publicId, grant.domain_id, remote.remoteId, input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId]); return { id: publicId, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [grant.domain_id]) } }) })); response.status(201).json({ record }) } catch (error) { next(error) } })
   router.patch('/:grantId/records/:recordId', async (request: PortalRequest, response, next) => {
     try {
-      const database = requireDb(); const input = parseRecordPayload(request.body ?? {}); const recordId = routeParam(request.params.recordId)
-      const updated = await withDnsRecordLock(database, recordId, async connection => {
-        const grant = await activeGrant(connection, routeParam(request.params.grantId), owner(request)); const record = await grantRecord(connection, grant.domain_id, recordId)
+      const database = requireDb(); const input = parseRecordPayload(request.body ?? {}); const recordId = routeParam(request.params.recordId); const grantId = routeParam(request.params.grantId); const initial = await activeGrant(database, grantId, owner(request))
+      const updated = await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, recordId, async connection => {
+        const grant = await activeGrant(connection, grantId, owner(request)); const record = await grantRecord(connection, grant.domain_id, recordId)
         return compensateUpdate({ provider, zone: zone(grant), remoteId: record.remote_id, input, previous: grantRecordPayload(record), persist: () => dnsTransactionOnConnection(connection, async local => { const [result] = await local.query<ResultSetHeader>("UPDATE dns_records SET type=?, host=?, value=?, ttl=?, priority=?, source='platform', created_by_user_id=? WHERE id=?", [input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId, record.id]); if (result.affectedRows !== 1) throw new ApiError(409, 'RECORD_CHANGED', '解析记录已发生变化，请重试'); return { id: record.public_id, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [grant.domain_id]) } })
-      })
+      }))
       response.json({ record: updated })
     } catch (error) { next(error) }
   })
   router.delete('/:grantId/records/:recordId', async (request: PortalRequest, response, next) => {
     try {
-      const database = requireDb(); const recordId = routeParam(request.params.recordId)
-      await withDnsRecordLock(database, recordId, async connection => {
-        const grant = await activeGrant(connection, routeParam(request.params.grantId), owner(request)); const record = await grantRecord(connection, grant.domain_id, recordId)
+      const database = requireDb(); const recordId = routeParam(request.params.recordId); const grantId = routeParam(request.params.grantId); const initial = await activeGrant(database, grantId, owner(request))
+      await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, recordId, async connection => {
+        const grant = await activeGrant(connection, grantId, owner(request)); const record = await grantRecord(connection, grant.domain_id, recordId)
         await compensateDelete({ provider, zone: zone(grant), remoteId: record.remote_id, previous: grantRecordPayload(record), remove: () => dnsTransactionOnConnection(connection, async local => { const [result] = await local.query<ResultSetHeader>('DELETE FROM dns_records WHERE id=?', [record.id]); if (result.affectedRows !== 1) throw new ApiError(409, 'RECORD_CHANGED', '解析记录已发生变化，请重试') }), restoreRemoteId: async remoteId => { await database.query('UPDATE dns_records SET remote_id=? WHERE id=?', [remoteId, record.id]) }, markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [grant.domain_id]) } })
-      })
+      }))
       response.status(204).end()
     } catch (error) { next(error) }
   })

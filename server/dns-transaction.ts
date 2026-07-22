@@ -35,6 +35,10 @@ export async function dnsTransaction<T>(db: Pool, work: (connection: PoolConnect
   finally { if (!discarded.has(connection)) connection.release() }
 }
 
+export function dnsCreateLockId(domainId: number, type: string, host: string): string {
+  return `create:${domainId}:${type.toUpperCase()}:${host.trim().replace(/\.$/, '').toLowerCase()}`
+}
+
 export async function withDnsRecordLock<T>(db: Pool, recordId: string, work: (connection: PoolConnection) => Promise<T>): Promise<T> {
   const connection = await db.getConnection()
   const lockName = `dns:${createHash('sha256').update(recordId).digest('hex').slice(0, 60)}`

@@ -125,6 +125,9 @@ describe('API boundary', () => {
       rollback,
       release: vi.fn(),
       query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
+        if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
         if (sql.startsWith('UPDATE domains SET record_count')) throw new Error('count failed')
         return [[], []]
       }),
@@ -156,7 +159,12 @@ describe('API boundary', () => {
       commit: vi.fn(async () => undefined),
       rollback: vi.fn(async () => undefined),
       release: vi.fn(),
-      query: vi.fn(async () => [[], []]),
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
+        if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        return [[], []]
+      }),
     }
     const db = {
       query: async (sql: string) => {
@@ -185,7 +193,12 @@ describe('API boundary', () => {
       rollback: vi.fn(async () => undefined),
       release: vi.fn(),
       destroy: vi.fn(),
-      query: vi.fn(async () => [[], []]),
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
+        if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
+        if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        return [[], []]
+      }),
     }
     const writes: string[] = []
     const db = {

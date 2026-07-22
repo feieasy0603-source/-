@@ -10,6 +10,7 @@ import { hashPassword } from './auth.js'
 import { loadConfig, type ServerConfig } from './config.js'
 import { CredentialVault } from './credential-vault.js'
 import { createDbPool } from './db.js'
+import { ApiError } from './errors.js'
 import { runMaintenanceJobs } from './jobs.js'
 import { signAlipayFields } from './payment/alipay.js'
 import type { DnsProvider, DnsProviderResolver, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
@@ -407,6 +408,147 @@ describe.sequential('MySQL-backed portal workflow', () => {
     } finally {
       blockOldProvider = false
       await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account', accessKeySecret: 'e2e-secret' })
+    }
+  }, 30_000)
+
+  it('routes admin, namespace, and root-grant DNS writes through the owning source', async () => {
+    const [sources] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string })[]>("SELECT id, public_id FROM domain_sources WHERE public_id IN ('source-aliyun-a','source-aliyun-b')")
+    const sourceA = sources.find(source => source.public_id === 'source-aliyun-a')!
+    const sourceB = sources.find(source => source.public_id === 'source-aliyun-b')!
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    const customerId = customers[0].id
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, customer_id) VALUES ('domain-route-a',?,'zone-route-a','route-a.example','available',NULL), ('domain-route-namespace-b',?,'zone-route-namespace-b','route-namespace-b.example','assigned',?), ('domain-route-grant-b',?,'zone-route-grant-b','route-grant-b.example','assigned',?)", [sourceA.id, sourceB.id, customerId, sourceB.id, customerId])
+    await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status) VALUES ('namespace-route-b',(SELECT id FROM domains WHERE public_id='domain-route-namespace-b'),?,'tenant','tenant.route-namespace-b.example','active')", [customerId])
+    await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, status, use_case, contact) VALUES ('grant-route-b',(SELECT id FROM domains WHERE public_id='domain-route-grant-b'),?,'active','routing test','first@example.com')", [customerId])
+    const providerA = new MemoryDnsProvider()
+    const providerB = new MemoryDnsProvider()
+    const createA = vi.spyOn(providerA, 'createRecord')
+    const createB = vi.spyOn(providerB, 'createRecord')
+    const updateA = vi.spyOn(providerA, 'updateRecord')
+    const updateB = vi.spyOn(providerB, 'updateRecord')
+    const deleteA = vi.spyOn(providerA, 'deleteRecord')
+    const deleteB = vi.spyOn(providerB, 'deleteRecord')
+    const providers: DnsProviderResolver = {
+      withSourceProvider: async (sourceId, work) => work(sourceId === sourceA.id ? providerA : providerB),
+      withDomainProvider: async (domainId, work) => {
+        const [rows] = await pool.query<(mysql.RowDataPacket & { source_id: number; status: string })[]>('SELECT d.source_id, s.status FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.id=? LIMIT 1', [domainId])
+        if (!rows[0]) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '域名不存在')
+        if (rows[0].status === 'disabled') throw new ApiError(409, 'SOURCE_DISABLED', '阿里云账号已停用')
+        return work(rows[0].source_id === sourceA.id ? providerA : providerB)
+      },
+    }
+    const routedApp = createApp({ db: pool, config, providerResolver: providers })
+    const routedAdmin = request.agent(routedApp)
+    const routedPortal = request.agent(routedApp)
+    expect((await routedAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    expect((await routedPortal.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(200)
+
+    try {
+      const adminCreate = await routedAdmin.post('/api/domains/domain-route-a/records').send({ type: 'TXT', host: '@', value: 'admin-a', ttl: 600 })
+      const namespaceCreate = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').send({ type: 'TXT', host: 'www', value: 'namespace-b', ttl: 600 })
+      const grantCreate = await routedPortal.post('/api/portal/root-grants/grant-route-b/records').send({ type: 'TXT', host: '@', value: 'grant-b', ttl: 600 })
+
+      expect([adminCreate.status, namespaceCreate.status, grantCreate.status]).toEqual([201, 201, 201])
+      expect(createA).toHaveBeenCalledTimes(1)
+      expect(createA).toHaveBeenCalledWith({ remoteId: 'zone-route-a', name: 'route-a.example' }, expect.objectContaining({ value: 'admin-a' }))
+      expect(createB).toHaveBeenCalledTimes(2)
+      expect(createB).toHaveBeenCalledWith({ remoteId: 'zone-route-namespace-b', name: 'route-namespace-b.example' }, expect.objectContaining({ value: 'namespace-b' }))
+      expect(createB).toHaveBeenCalledWith({ remoteId: 'zone-route-grant-b', name: 'route-grant-b.example' }, expect.objectContaining({ value: 'grant-b' }))
+
+      const [records] = await pool.query<(mysql.RowDataPacket & { domain_public_id: string; public_id: string })[]>("SELECT d.public_id AS domain_public_id, r.public_id FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b')")
+      const recordId = (domainId: string) => records.find(record => record.domain_public_id === domainId)!.public_id
+      const adminRecordPath = `/api/domains/domain-route-a/records/${recordId('domain-route-a')}`
+      const namespaceRecordPath = `/api/portal/domains/namespaces/namespace-route-b/records/${recordId('domain-route-namespace-b')}`
+      const grantRecordPath = `/api/portal/root-grants/grant-route-b/records/${recordId('domain-route-grant-b')}`
+      const adminUpdate = await routedAdmin.patch(adminRecordPath).send({ type: 'TXT', host: '@', value: 'admin-a-updated', ttl: 600 })
+      const namespaceUpdate = await routedPortal.patch(namespaceRecordPath).send({ type: 'TXT', host: 'www', value: 'namespace-b-updated', ttl: 600 })
+      const grantUpdate = await routedPortal.patch(grantRecordPath).send({ type: 'TXT', host: '@', value: 'grant-b-updated', ttl: 600 })
+      expect([adminUpdate.status, namespaceUpdate.status, grantUpdate.status]).toEqual([200, 200, 200])
+      expect(updateA).toHaveBeenCalledTimes(1)
+      expect(updateB).toHaveBeenCalledTimes(2)
+
+      const adminDelete = await routedAdmin.delete(adminRecordPath)
+      const namespaceDelete = await routedPortal.delete(namespaceRecordPath)
+      const grantDelete = await routedPortal.delete(grantRecordPath)
+      expect([adminDelete.status, namespaceDelete.status, grantDelete.status]).toEqual([204, 204, 204])
+      expect(deleteA).toHaveBeenCalledTimes(1)
+      expect(deleteB).toHaveBeenCalledTimes(2)
+
+      await pool.query("UPDATE domain_sources SET status='disabled' WHERE id=?", [sourceA.id])
+      const disabled = await routedAdmin.post('/api/domains/domain-route-a/records').send({ type: 'TXT', host: 'blocked', value: 'blocked-a', ttl: 600 })
+      const stillConnected = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').send({ type: 'TXT', host: 'still', value: 'still-b', ttl: 600 })
+      expect([disabled.status, disabled.body.error.code, stillConnected.status]).toEqual([409, 'SOURCE_DISABLED', 201])
+    } finally {
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE id=?", [sourceA.id])
+      await pool.query("DELETE FROM dns_records WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b'))")
+      await pool.query("DELETE FROM root_domain_grants WHERE public_id='grant-route-b'")
+      await pool.query("DELETE FROM domain_namespaces WHERE public_id='namespace-route-b'")
+      await pool.query("DELETE FROM domains WHERE public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b')")
+    }
+  }, 30_000)
+
+  it('holds the source lock through an admin DNS create before disabling the account', async () => {
+    const entered = deferred()
+    const release = deferred()
+    const provider = new MemoryDnsProvider()
+    provider.createRecord = async (_zone, record) => { entered.resolve(); await release.promise; return { remoteId: 'rr-dns-barrier', ...record } }
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-dns-barrier',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-dns-barrier','dns-barrier.example','available')")
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: () => provider }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const creating = barrierAdmin.post('/api/domains/domain-dns-barrier/records').send({ type: 'TXT', host: '@', value: 'barrier', ttl: 600 }).then(response => response)
+    await entered.promise
+    const disabling = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'disabled' }).then(response => response)
+    release.resolve()
+
+    try {
+      const [created, disabled] = await Promise.all([creating, disabling])
+      expect([created.status, disabled.status]).toEqual([201, 200])
+      const [rows] = await pool.query<(mysql.RowDataPacket & { source_status: string; domain_status: string; error_source: string | null })[]>("SELECT s.status AS source_status, d.status AS domain_status, d.error_source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id='domain-dns-barrier'")
+      expect(rows).toEqual([{ source_status: 'disabled', domain_status: 'error', error_source: 'sync' }])
+    } finally {
+      await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'connected' })
+      await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-barrier')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-dns-barrier'")
+    }
+  }, 30_000)
+
+  it('holds the source lock through a DNS update before replacing credentials', async () => {
+    const entered = deferred()
+    const release = deferred()
+    const oldProvider = new MemoryDnsProvider()
+    const newProvider = new MemoryDnsProvider()
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-dns-credentials',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-dns-credentials','dns-credentials.example','available')")
+    const factory = vi.fn((accessKeyId: string) => accessKeyId === 'LTAI-e2e-account-b' ? newProvider : oldProvider)
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: factory }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    expect((await barrierAdmin.post('/api/domains/domain-dns-credentials/records').send({ type: 'TXT', host: '@', value: 'before', ttl: 600 })).status).toBe(201)
+    const [records] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT public_id FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-credentials') LIMIT 1")
+    const recordPath = `/api/domains/domain-dns-credentials/records/${records[0].public_id}`
+    const originalUpdate = oldProvider.updateRecord.bind(oldProvider)
+    let blockUpdate = true
+    oldProvider.updateRecord = async (zone, remoteId, record) => {
+      if (blockUpdate) { entered.resolve(); await release.promise }
+      return originalUpdate(zone, remoteId, record)
+    }
+    const newUpdate = vi.spyOn(newProvider, 'updateRecord')
+
+    const updating = barrierAdmin.patch(recordPath).send({ type: 'TXT', host: '@', value: 'during', ttl: 600 }).then(response => response)
+    await entered.promise
+    const replacing = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account-b', accessKeySecret: 'replacement-secret' }).then(response => response)
+    release.resolve()
+
+    try {
+      const [updated, replaced] = await Promise.all([updating, replacing])
+      expect([updated.status, replaced.status]).toEqual([200, 200])
+      expect(newUpdate).not.toHaveBeenCalled()
+      expect((await barrierAdmin.patch(recordPath).send({ type: 'TXT', host: '@', value: 'after', ttl: 600 })).status).toBe(200)
+      expect(newUpdate).toHaveBeenCalledWith({ remoteId: 'zone-dns-credentials', name: 'dns-credentials.example' }, expect.any(String), expect.objectContaining({ value: 'after' }))
+    } finally {
+      blockUpdate = false
+      await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account', accessKeySecret: 'e2e-secret' })
+      await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-credentials')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-dns-credentials'")
     }
   }, 30_000)
 

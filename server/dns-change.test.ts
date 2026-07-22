@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DnsProvider, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
 import { compensateCreate, compensateDelete, compensateUpdate, DnsCommitUncertainError } from './dns-change.js'
+import { dnsCreateLockId } from './dns-transaction.js'
 
 const zone: RemoteZone = { remoteId: 'zone-1', name: 'example.com' }
 const input: RecordPayload = { type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 }
@@ -18,6 +19,10 @@ function provider(overrides: Partial<DnsProvider> = {}): DnsProvider {
 }
 
 describe('DNS change compensation', () => {
+  it('uses one canonical create lock for equivalent owner names', () => {
+    expect(dnsCreateLockId(7, 'txt', 'WWW.Example.')).toBe(dnsCreateLockId(7, 'TXT', 'www.example'))
+  })
+
   it('deletes a newly created remote record when the local insert fails', async () => {
     const dns = provider()
     const localError = new Error('insert failed')

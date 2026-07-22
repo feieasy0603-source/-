@@ -2,10 +2,10 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { Router as createRouter, type Request } from 'express'
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-change.js'
-import { dnsTransaction, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
+import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
 import { mapNamespaceHost, NamespaceRuleError, normalizeNamespace } from '../namespace-rules.js'
-import type { DnsProvider, RemoteZone } from '../provider.js'
+import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
 type PortalRequest = Request & { userId?: number; customerId?: number }
@@ -19,7 +19,7 @@ function routeParam(value: string | string[]): string { const result = Array.isA
 function prefix(value: unknown): string { try { return normalizeNamespace(String(value ?? '')) } catch (error) { if (error instanceof NamespaceRuleError) throw new ApiError(400, error.code, error.message); throw error } }
 function publicOrderNumber(): string { return `DNS${Date.now()}${String(randomInt(0, 10_000)).padStart(4, '0')}` }
 
-export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
+export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolver) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
 
@@ -69,24 +69,24 @@ export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
   router.get('/namespaces/mine', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query<(RowDataPacket & { autoRenew: number })[]>("SELECT n.public_id AS id, d.public_id AS domainId, n.normalized_prefix AS prefix, n.fqdn, n.status, s.expires_at AS expiresAt, s.auto_renew AS autoRenew FROM domain_namespaces n JOIN domains d ON d.id=n.domain_id LEFT JOIN subscriptions s ON s.id=n.subscription_id WHERE n.customer_id=? AND n.status IN ('active','suspended') ORDER BY n.fqdn", [customerId(request)]); response.json(rows.map(row => ({ ...row, autoRenew: Boolean(row.autoRenew) }))) } catch (error) { next(error) } })
   router.patch('/namespaces/:namespaceId/renewal', async (request: PortalRequest, response, next) => { try { const enabled = request.body?.enabled; if (typeof enabled !== 'boolean') throw new ApiError(400, 'INVALID_INPUT', '自动续费状态无效'); const [result] = await requireDb().query<ResultSetHeader>("UPDATE subscriptions s JOIN domain_namespaces n ON n.subscription_id=s.id SET s.auto_renew=? WHERE n.public_id=? AND n.customer_id=? AND n.status IN ('active','suspended')", [enabled, routeParam(request.params.namespaceId), customerId(request)]); if (!result.affectedRows) throw new ApiError(404, 'NAMESPACE_NOT_FOUND', '命名空间不存在或无权访问'); response.json({ autoRenew: enabled }) } catch (error) { next(error) } })
   router.get('/namespaces/:namespaceId/records', async (request: PortalRequest, response, next) => { try { const namespace = await ownedNamespace(requireDb(), routeParam(request.params.namespaceId), customerId(request)); const [rows] = await requireDb().query('SELECT public_id AS id, type, host, value, ttl, priority, enabled, updated_at AS updatedAt FROM dns_records WHERE namespace_id=? ORDER BY updated_at DESC', [namespace.id]); response.json({ namespace: { id: namespace.public_id, fqdn: namespace.fqdn }, records: rows }) } catch (error) { next(error) } })
-  router.post('/namespaces/:namespaceId/records', async (request: PortalRequest, response, next) => { try { const database = requireDb(); const namespace = await ownedNamespace(database, routeParam(request.params.namespaceId), customerId(request)); const input = parseRecordPayload(request.body ?? {}); input.host = mapNamespaceHost(namespace.normalized_prefix, input.host, namespace.domain_name); const publicId = `record-${randomUUID()}`; const record = await compensateCreate({ provider, zone: remoteZone(namespace), input, persist: remote => dnsTransaction(database, async connection => { await connection.query("INSERT INTO dns_records (public_id, domain_id, namespace_id, remote_id, type, host, value, ttl, priority, enabled, source, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'platform', ?)", [publicId, namespace.domain_id, namespace.id, remote.remoteId, input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId]); return { id: publicId, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [namespace.domain_id]) } }); response.status(201).json({ record }) } catch (error) { next(namespaceError(error)) } })
+  router.post('/namespaces/:namespaceId/records', async (request: PortalRequest, response, next) => { try { const database = requireDb(); const namespaceId = routeParam(request.params.namespaceId); const initial = await ownedNamespace(database, namespaceId, customerId(request)); const parsed = parseRecordPayload(request.body ?? {}); const initialHost = mapNamespaceHost(initial.normalized_prefix, parsed.host, initial.domain_name); const record = await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, dnsCreateLockId(initial.domain_id, parsed.type, initialHost), async connection => { const namespace = await ownedNamespace(connection, namespaceId, customerId(request)); const input = { ...parsed, host: mapNamespaceHost(namespace.normalized_prefix, parsed.host, namespace.domain_name) }; const publicId = `record-${randomUUID()}`; return compensateCreate({ provider, zone: remoteZone(namespace), input, persist: remote => dnsTransactionOnConnection(connection, async local => { await local.query("INSERT INTO dns_records (public_id, domain_id, namespace_id, remote_id, type, host, value, ttl, priority, enabled, source, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'platform', ?)", [publicId, namespace.domain_id, namespace.id, remote.remoteId, input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId]); return { id: publicId, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [namespace.domain_id]) } }) })); response.status(201).json({ record }) } catch (error) { next(namespaceError(error)) } })
   router.patch('/namespaces/:namespaceId/records/:recordId', async (request: PortalRequest, response, next) => {
     try {
-      const database = requireDb(); const input = parseRecordPayload(request.body ?? {}); const recordId = routeParam(request.params.recordId)
-      const updated = await withDnsRecordLock(database, recordId, async connection => {
-        const namespace = await ownedNamespace(connection, routeParam(request.params.namespaceId), customerId(request)); input.host = mapNamespaceHost(namespace.normalized_prefix, input.host, namespace.domain_name); const record = await ownedRecord(connection, namespace.id, recordId)
+      const database = requireDb(); const input = parseRecordPayload(request.body ?? {}); const recordId = routeParam(request.params.recordId); const namespaceId = routeParam(request.params.namespaceId); const initial = await ownedNamespace(database, namespaceId, customerId(request))
+      const updated = await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, recordId, async connection => {
+        const namespace = await ownedNamespace(connection, namespaceId, customerId(request)); input.host = mapNamespaceHost(namespace.normalized_prefix, input.host, namespace.domain_name); const record = await ownedRecord(connection, namespace.id, recordId)
         return compensateUpdate({ provider, zone: remoteZone(namespace), remoteId: record.remote_id, input, previous: recordPayload(record), persist: () => dnsTransactionOnConnection(connection, async local => { const [result] = await local.query<ResultSetHeader>("UPDATE dns_records SET type=?, host=?, value=?, ttl=?, priority=?, source='platform', created_by_user_id=? WHERE id=?", [input.type, input.host, input.value, input.ttl, input.priority ?? null, request.userId, record.id]); if (result.affectedRows !== 1) throw new ApiError(409, 'RECORD_CHANGED', '解析记录已发生变化，请重试'); return { id: record.public_id, ...input } }), markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [namespace.domain_id]) } })
-      })
+      }))
       response.json({ record: updated })
     } catch (error) { next(namespaceError(error)) }
   })
   router.delete('/namespaces/:namespaceId/records/:recordId', async (request: PortalRequest, response, next) => {
     try {
-      const database = requireDb(); const recordId = routeParam(request.params.recordId)
-      await withDnsRecordLock(database, recordId, async connection => {
-        const namespace = await ownedNamespace(connection, routeParam(request.params.namespaceId), customerId(request)); const record = await ownedRecord(connection, namespace.id, recordId)
+      const database = requireDb(); const recordId = routeParam(request.params.recordId); const namespaceId = routeParam(request.params.namespaceId); const initial = await ownedNamespace(database, namespaceId, customerId(request))
+      await providers.withDomainProvider(initial.domain_id, provider => withDnsRecordLock(database, recordId, async connection => {
+        const namespace = await ownedNamespace(connection, namespaceId, customerId(request)); const record = await ownedRecord(connection, namespace.id, recordId)
         await compensateDelete({ provider, zone: remoteZone(namespace), remoteId: record.remote_id, previous: recordPayload(record), remove: () => dnsTransactionOnConnection(connection, async local => { const [result] = await local.query<ResultSetHeader>('DELETE FROM dns_records WHERE id=?', [record.id]); if (result.affectedRows !== 1) throw new ApiError(409, 'RECORD_CHANGED', '解析记录已发生变化，请重试') }), restoreRemoteId: async remoteId => { await database.query('UPDATE dns_records SET remote_id=? WHERE id=?', [remoteId, record.id]) }, markError: async () => { await database.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [namespace.domain_id]) } })
-      })
+      }))
       response.status(204).end()
     } catch (error) { next(error) }
   })
