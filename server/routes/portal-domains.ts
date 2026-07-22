@@ -23,11 +23,11 @@ export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
 
-  router.get('/', async (_request, response, next) => { try { const [rows] = await requireDb().query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status, sub.monthly_price AS monthlyPrice, sub.yearly_price AS yearlyPrice, root.monthly_price AS rootMonthlyPrice, root.yearly_price AS rootYearlyPrice FROM domains d JOIN plans sub ON sub.kind='subdomain' JOIN plans root ON root.kind='root' WHERE d.status='available' AND NOT EXISTS (SELECT 1 FROM root_domain_grants g WHERE g.domain_id=d.id AND g.status IN ('requested','approved','active','suspended')) ORDER BY d.name"); response.json(rows.map(row => ({ ...row, monthlyPrice: Number(row.monthlyPrice), yearlyPrice: Number(row.yearlyPrice), rootMonthlyPrice: Number(row.rootMonthlyPrice), rootYearlyPrice: Number(row.rootYearlyPrice) }))) } catch (error) { next(error) } })
+  router.get('/', async (_request, response, next) => { try { const [rows] = await requireDb().query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status, sub.monthly_price AS monthlyPrice, sub.yearly_price AS yearlyPrice, root.monthly_price AS rootMonthlyPrice, root.yearly_price AS rootYearlyPrice FROM domains d JOIN domain_sources ds ON ds.id=d.source_id JOIN plans sub ON sub.kind='subdomain' JOIN plans root ON root.kind='root' WHERE d.status='available' AND ds.provider='aliyun' AND ds.status='connected' AND NOT EXISTS (SELECT 1 FROM root_domain_grants g WHERE g.domain_id=d.id AND g.status IN ('requested','approved','active','suspended')) ORDER BY d.name"); response.json(rows.map(row => ({ ...row, monthlyPrice: Number(row.monthlyPrice), yearlyPrice: Number(row.yearlyPrice), rootMonthlyPrice: Number(row.rootMonthlyPrice), rootYearlyPrice: Number(row.rootYearlyPrice) }))) } catch (error) { next(error) } })
   router.get('/:domainId/availability', async (request: PortalRequest, response, next) => {
     try {
       const database = requireDb(); const normalized = prefix(request.query.prefix)
-      const [domains] = await database.query<DomainRow[]>('SELECT id, public_id, remote_id, name, status FROM domains WHERE public_id=? LIMIT 1', [request.params.domainId])
+      const [domains] = await database.query<DomainRow[]>("SELECT d.id, d.public_id, d.remote_id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1", [request.params.domainId])
       if (!domains[0]) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
       const [grants] = await database.query<RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=? AND status IN ('requested','approved','active','suspended') LIMIT 1", [domains[0].id])
       if (domains[0].status !== 'available' || grants[0]) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')
@@ -42,7 +42,7 @@ export function portalDomainRoutes(db: Pool | null, provider: DnsProvider) {
       const normalized = prefix(request.body?.prefix); const cycle = String(request.body?.cycle ?? 'monthly'); const paymentMethod = String(request.body?.paymentMethod ?? 'alipay')
       if (!['monthly', 'yearly'].includes(cycle) || !['alipay', 'offline'].includes(paymentMethod)) throw new ApiError(400, 'INVALID_INPUT', '订阅周期或付款方式无效')
       await connection.beginTransaction()
-      const [domains] = await connection.query<DomainRow[]>('SELECT id, public_id, remote_id, name, status FROM domains WHERE public_id=? LIMIT 1 FOR UPDATE', [request.body?.domainId])
+      const [domains] = await connection.query<DomainRow[]>("SELECT d.id, d.public_id, d.remote_id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [request.body?.domainId])
       const domain = domains[0]; if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
       const [grants] = await connection.query<RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=? AND status IN ('requested','approved','active','suspended') LIMIT 1 FOR UPDATE", [domain.id])
       if (domain.status !== 'available' || grants[0]) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')

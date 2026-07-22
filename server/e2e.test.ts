@@ -4,22 +4,30 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import mysql, { type Pool } from 'mysql2/promise'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.js'
 import { hashPassword } from './auth.js'
 import { loadConfig, type ServerConfig } from './config.js'
+import { CredentialVault } from './credential-vault.js'
 import { createDbPool } from './db.js'
 import { runMaintenanceJobs } from './jobs.js'
 import { signAlipayFields } from './payment/alipay.js'
-import type { DnsProvider, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
+import type { DnsProvider, DnsProviderResolver, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
 
 class MemoryDnsProvider implements DnsProvider {
   records: RemoteRecord[] = []
-  async listZones() { return [{ remoteId: 'zone-1', name: 'example.com' }] }
+  zones: RemoteZone[] = [{ remoteId: 'zone-1', name: 'example.com' }]
+  async listZones() { return this.zones }
   async listRecords() { return this.records }
   async createRecord(_zone: RemoteZone, record: RecordPayload) { const created = { remoteId: `rr-${this.records.length + 1}`, ...record }; this.records.push(created); return created }
   async updateRecord(_zone: RemoteZone, remoteId: string, record: RecordPayload) { const updated = { remoteId, ...record }; this.records = this.records.map(item => item.remoteId === remoteId ? updated : item); if (record.value === 'concurrent-a') await new Promise(resolve => setTimeout(resolve, 50)); return updated }
   async deleteRecord(_zone: RemoteZone, remoteId: string) { this.records = this.records.filter(item => item.remoteId !== remoteId) }
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
 }
 
 const baseConfig = loadConfig()
@@ -40,7 +48,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
   const codes = new Map<string, string>(); const dns = new MemoryDnsProvider(); const keys = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   let app: ReturnType<typeof createApp>
   let admin: ReturnType<typeof request.agent>; let first: ReturnType<typeof request.agent>; let second: ReturnType<typeof request.agent>
-  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
+  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', credentialEncryptionKeys: { v1: Buffer.alloc(32, 4).toString('base64') }, credentialEncryptionActiveKeyId: 'v1', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
 
   beforeAll(async () => {
     const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.query(`CREATE DATABASE \`${testDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); await root.end()
@@ -50,11 +58,109 @@ describe.sequential('MySQL-backed portal workflow', () => {
     await pool.query("INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES ('plan-subdomain','subdomain','二级域名解析','测试',6,60,10), ('plan-root','root','主域名解析','测试',29,299,100)")
     await pool.query("INSERT INTO domain_sources (public_id, provider, name, status) VALUES ('source-test','manual','测试域名源','connected')")
     await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-1',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-1','example.com','available'), ('domain-2',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-2','exclusive.test','available'), ('domain-3',(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-3','race.test','available')")
+    const credentials = new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId).encrypt({ accessKeyId: 'LTAI-e2e-account', accessKeySecret: 'e2e-secret' })
+    await pool.query("INSERT INTO domain_sources (public_id, provider, name, status) VALUES ('source-aliyun-a','aliyun','Primary account','connected'), ('source-aliyun-b','aliyun','Other account','connected')")
+    await pool.query('INSERT INTO domain_source_credentials (source_id, key_id, ciphertext, iv, auth_tag) VALUES ((SELECT id FROM domain_sources WHERE public_id=?), ?, ?, ?, ?)', ['source-aliyun-a', credentials.keyId, credentials.ciphertext, credentials.iv, credentials.authTag])
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-conflict',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-b'),'zone-conflict','conflict.example','available')")
     app = createApp({ db: pool, config, dnsProvider: dns, sendVerificationCode: async (email, purpose, code) => { codes.set(`${email}:${purpose}`, code) } })
     admin = request.agent(app); first = request.agent(app); second = request.agent(app)
   }, 30_000)
 
   afterAll(async () => { if (pool) await pool.end(); const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.end() })
+
+  it('imports selected zones, reconnects legacy rows, and reports conflicts without auto-importing', async () => {
+    dns.zones = [
+      { remoteId: 'zone-1', name: 'example.com' },
+      { remoteId: 'zone-2', name: 'exclusive.test' },
+      { remoteId: 'zone-3', name: 'race.test' },
+      { remoteId: 'zone-new', name: 'new.example' },
+      { remoteId: 'zone-conflict', name: 'conflict.example' },
+      { remoteId: 'zone-unselected', name: 'unselected.example' },
+    ]
+    expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const response = await admin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-1', 'zone-2', 'zone-3', 'zone-new', 'zone-conflict'] })
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({
+      imported: ['new.example'],
+      reconnected: ['example.com', 'exclusive.test', 'race.test'],
+      alreadyImported: [],
+      conflicts: [{ remoteId: 'zone-conflict', name: 'conflict.example', sourceName: 'Other account' }],
+    })
+    const [domains] = await pool.query<(mysql.RowDataPacket & { public_id: string; source: string; remote_id: string })[]>("SELECT d.public_id, s.public_id AS source, d.remote_id FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id IN ('domain-1', 'domain-2', 'domain-3', 'domain-conflict') OR d.remote_id IN ('zone-new', 'zone-unselected') ORDER BY d.public_id")
+    expect(domains).toHaveLength(5)
+    expect(domains).toEqual(expect.arrayContaining([
+      { public_id: 'domain-1', source: 'source-aliyun-a', remote_id: 'zone-1' },
+      { public_id: 'domain-2', source: 'source-aliyun-a', remote_id: 'zone-2' },
+      { public_id: 'domain-3', source: 'source-aliyun-a', remote_id: 'zone-3' },
+      { public_id: 'domain-conflict', source: 'source-aliyun-b', remote_id: 'zone-conflict' },
+      expect.objectContaining({ source: 'source-aliyun-a', remote_id: 'zone-new' }),
+    ]))
+  })
+
+  it('allows only one account to claim equivalent case, IDN, and terminal-dot names', async () => {
+    const [sources] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string })[]>("SELECT id, public_id FROM domain_sources WHERE public_id IN ('source-aliyun-a','source-aliyun-b')")
+    const sourceA = sources.find(source => source.public_id === 'source-aliyun-a')!
+    const sourceB = sources.find(source => source.public_id === 'source-aliyun-b')!
+    const providerA = new MemoryDnsProvider()
+    const providerB = new MemoryDnsProvider()
+    providerA.zones = [{ remoteId: 'zone-idn-a', name: 'BÜCHER.Example.' }]
+    providerB.zones = [{ remoteId: 'zone-idn-b', name: 'xn--bcher-kva.example' }]
+    const providers: DnsProviderResolver = {
+      withSourceProvider: async (sourceId, work) => work(sourceId === sourceA.id ? providerA : providerB),
+      withDomainProvider: async (_domainId, work) => work(dns),
+    }
+    const concurrentAdmin = request.agent(createApp({ db: pool, config, dnsProvider: dns, providerResolver: providers }))
+    expect((await concurrentAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const [firstImport, secondImport] = await Promise.all([
+      concurrentAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-idn-a'] }),
+      concurrentAdmin.post('/api/domain-sources/aliyun/source-aliyun-b/import').send({ remoteIds: ['zone-idn-b'] }),
+    ])
+
+    expect([firstImport.status, secondImport.status]).toEqual([200, 200])
+    expect([firstImport.body, secondImport.body].flatMap(result => result.imported)).toEqual(['xn--bcher-kva.example'])
+    expect([firstImport.body, secondImport.body].flatMap(result => result.conflicts)).toHaveLength(1)
+    const [claimed] = await pool.query<(mysql.RowDataPacket & { source: string })[]>("SELECT s.public_id AS source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.name='xn--bcher-kva.example'")
+    expect(claimed).toHaveLength(1)
+    expect(['source-aliyun-a', 'source-aliyun-b']).toContain(claimed[0].source)
+    await pool.query("DELETE FROM domains WHERE name='xn--bcher-kva.example'")
+  })
+
+  it('syncs only attached zones and preserves DNS-origin errors', async () => {
+    dns.zones = [
+      { remoteId: 'zone-2', name: 'conflict.example' },
+      { remoteId: 'zone-3', name: 'race.test' },
+      { remoteId: 'zone-new', name: 'new.example' },
+      { remoteId: 'zone-unselected', name: 'unselected.example' },
+    ]
+    await pool.query("UPDATE domains SET status='error', error_source='dns' WHERE remote_id='zone-new'")
+
+    const response = await admin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send()
+
+    expect(response.status).toBe(200)
+    const [domains] = await pool.query<(mysql.RowDataPacket & { remote_id: string; name: string; status: string; error_source: string | null })[]>("SELECT remote_id, name, status, error_source FROM domains WHERE remote_id IN ('zone-1', 'zone-2', 'zone-new', 'zone-unselected') ORDER BY remote_id")
+    expect(domains).toEqual([
+      { remote_id: 'zone-1', name: 'example.com', status: 'error', error_source: 'sync' },
+      { remote_id: 'zone-2', name: 'exclusive.test', status: 'error', error_source: 'sync' },
+      { remote_id: 'zone-new', name: 'new.example', status: 'error', error_source: 'dns' },
+    ])
+
+    dns.zones = [
+      { remoteId: 'zone-1', name: 'example.com' },
+      { remoteId: 'zone-2', name: 'exclusive.test' },
+      { remoteId: 'zone-3', name: 'race.test' },
+      { remoteId: 'zone-new', name: 'new.example' },
+      { remoteId: 'zone-unselected', name: 'unselected.example' },
+    ]
+    expect((await admin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send()).status).toBe(200)
+    const [restored] = await pool.query<(mysql.RowDataPacket & { remote_id: string; status: string; error_source: string | null })[]>("SELECT remote_id, status, error_source FROM domains WHERE remote_id IN ('zone-1','zone-2') ORDER BY remote_id")
+    expect(restored).toEqual([
+      { remote_id: 'zone-1', status: 'available', error_source: null },
+      { remote_id: 'zone-2', status: 'available', error_source: null },
+    ])
+  })
 
   it('completes customer purchase, payment, DNS, grant and expiry workflows', async () => {
     for (const [agent, email] of [[first, 'first@example.com'], [second, 'second@example.com']] as const) {
@@ -128,6 +234,182 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect([...new Set(notifications.map(item => item.template))]).toEqual(expect.arrayContaining(['order_created', 'offline_payment_confirmed', 'payment_success', 'grant_updated', 'expiry_reminder']))
   }, 30_000)
 
+  it('reconnects legacy domains without replacing IDs or dependent records', async () => {
+    const relationships = async () => {
+      const [domains] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT id FROM domains WHERE public_id IN ('domain-1','domain-2') ORDER BY id")
+      const ids = domains.map(domain => domain.id)
+      const placeholders = ids.map(() => '?').join(',')
+      const [[orders], [subscriptions], [namespaces], [grants], [records]] = await Promise.all([
+        pool.query<mysql.RowDataPacket[]>(`SELECT id, domain_id FROM orders WHERE domain_id IN (${placeholders}) ORDER BY id`, ids),
+        pool.query<mysql.RowDataPacket[]>(`SELECT id, domain_id FROM subscriptions WHERE domain_id IN (${placeholders}) ORDER BY id`, ids),
+        pool.query<mysql.RowDataPacket[]>(`SELECT id, domain_id FROM domain_namespaces WHERE domain_id IN (${placeholders}) ORDER BY id`, ids),
+        pool.query<mysql.RowDataPacket[]>(`SELECT id, domain_id FROM root_domain_grants WHERE domain_id IN (${placeholders}) ORDER BY id`, ids),
+        pool.query<mysql.RowDataPacket[]>(`SELECT id, domain_id, remote_id FROM dns_records WHERE domain_id IN (${placeholders}) ORDER BY id`, ids),
+      ])
+      return { domains, orders, subscriptions, namespaces, grants, records }
+    }
+    const before = await relationships()
+    expect(before.orders.length).toBeGreaterThan(0)
+    expect(before.subscriptions.length).toBeGreaterThan(0)
+    expect(before.namespaces.length).toBeGreaterThan(0)
+    expect(before.grants.length).toBeGreaterThan(0)
+    expect(before.records.length).toBeGreaterThan(0)
+    await pool.query("UPDATE domains SET source_id=(SELECT id FROM domain_sources WHERE public_id='source-test'), remote_id=CONCAT('manual:', name), status='error', error_source='sync' WHERE public_id IN ('domain-1','domain-2')")
+    dns.zones = [
+      { remoteId: 'zone-1', name: 'example.com' },
+      { remoteId: 'zone-2', name: 'exclusive.test' },
+      { remoteId: 'zone-3', name: 'race.test' },
+      { remoteId: 'zone-new', name: 'new.example' },
+    ]
+
+    const response = await admin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-2', 'zone-1'] })
+
+    expect(response.status).toBe(200)
+    expect(response.body.reconnected).toEqual(['example.com', 'exclusive.test'])
+    const after = await relationships()
+    expect(after).toEqual(before)
+    const [ownership] = await pool.query<(mysql.RowDataPacket & { public_id: string; source: string; remote_id: string })[]>("SELECT d.public_id, s.public_id AS source, d.remote_id FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id IN ('domain-1','domain-2') ORDER BY d.public_id")
+    expect(ownership).toEqual([
+      { public_id: 'domain-1', source: 'source-aliyun-a', remote_id: 'zone-1' },
+      { public_id: 'domain-2', source: 'source-aliyun-a', remote_id: 'zone-2' },
+    ])
+  })
+
+  it('exposes each domain source in the admin platform state', async () => {
+    const response = await admin.get('/api/bootstrap')
+
+    expect(response.status).toBe(200)
+    expect(response.body.domains.find((domain: { id: string }) => domain.id === 'domain-1')).toMatchObject({
+      sourceId: 'source-aliyun-a',
+      sourceName: 'Primary account',
+      sourceProvider: 'aliyun',
+      sourceStatus: 'connected',
+    })
+  })
+
+  it('excludes legacy and disabled-source domains from the marketplace', async () => {
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-legacy-blocked',(SELECT id FROM domain_sources WHERE public_id='source-test'),'manual:legacy-blocked','legacy-blocked.test','available')")
+    await pool.query("UPDATE domain_sources SET status='disabled' WHERE public_id='source-aliyun-b'")
+    try {
+      const list = await first.get('/api/portal/domains')
+      expect(list.status).toBe(200)
+      expect(list.body.map((domain: { id: string }) => domain.id)).not.toEqual(expect.arrayContaining(['domain-legacy-blocked', 'domain-conflict']))
+
+      const legacy = await first.get('/api/portal/domains/domain-legacy-blocked/availability?prefix=blocked')
+      const disabled = await first.get('/api/portal/domains/domain-conflict/availability?prefix=blocked')
+      expect([legacy.status, disabled.status]).toEqual([404, 404])
+    } finally {
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE public_id='source-aliyun-b'")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-legacy-blocked'")
+    }
+  })
+
+  it('rejects crafted customer and admin orders for unmanaged domains', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>('SELECT public_id FROM customers ORDER BY id LIMIT 1')
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-order-blocked',(SELECT id FROM domain_sources WHERE public_id='source-test'),'manual:order-blocked','order-blocked.test','available')")
+    await pool.query("UPDATE domain_sources SET status='disabled' WHERE public_id='source-aliyun-b'")
+    try {
+      const customerLegacy = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-order-blocked', prefix: 'blocked', cycle: 'monthly', paymentMethod: 'offline' })
+      const customerDisabled = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-conflict', prefix: 'blocked', cycle: 'monthly', paymentMethod: 'offline' })
+      const adminLegacy = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-order-blocked', serviceName: 'order-blocked.test', plan: 'root', cycle: 'monthly', amount: 1 })
+      const adminDisabled = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-conflict', serviceName: 'disabled-conflict.example', plan: 'root', cycle: 'monthly', amount: 1 })
+      const grantLegacy = await first.post('/api/portal/root-grants').send({ domainId: 'domain-order-blocked', useCase: 'blocked', contact: 'first@example.com' })
+      const grantDisabled = await first.post('/api/portal/root-grants').send({ domainId: 'domain-conflict', useCase: 'blocked', contact: 'first@example.com' })
+
+      expect([customerLegacy.status, customerDisabled.status, adminLegacy.status, adminDisabled.status, grantLegacy.status, grantDisabled.status]).toEqual([404, 404, 404, 404, 404, 404])
+    } finally {
+      await pool.query("DELETE FROM orders WHERE service_name IN ('order-blocked.test','disabled-conflict.example')")
+      await pool.query("DELETE g FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id WHERE d.public_id IN ('domain-order-blocked','domain-conflict')")
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE public_id='source-aliyun-b'")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-order-blocked'")
+    }
+  })
+
+  it('revalidates the domain source before approving a root grant', async () => {
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-approval-blocked',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-approval-blocked','approval-blocked.test','available')")
+    const requested = await first.post('/api/portal/root-grants').send({ domainId: 'domain-approval-blocked', useCase: 'approval barrier', contact: 'first@example.com' })
+    expect(requested.status).toBe(201)
+    await pool.query("UPDATE domain_sources SET status='disabled' WHERE public_id='source-aliyun-a'")
+    try {
+      const approved = await admin.patch(`/api/root-grants/${requested.body.grant.id}`).send({ action: 'approve' })
+
+      expect(approved.status).toBe(409)
+      expect(approved.body.error.code).toBe('DOMAIN_SOURCE_UNAVAILABLE')
+      const [orders] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM orders WHERE service_name='approval-blocked.test'")
+      expect(orders).toEqual([])
+    } finally {
+      await pool.query('DELETE FROM root_domain_grants WHERE public_id=?', [requested.body.grant.id])
+      await pool.query("DELETE FROM orders WHERE service_name='approval-blocked.test'")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-approval-blocked'")
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE public_id='source-aliyun-a'")
+    }
+  })
+
+  it('serializes account disable behind an in-flight domain import', async () => {
+    const entered = deferred()
+    const release = deferred()
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-barrier', name: 'barrier-import.example' }]
+    provider.listZones = async () => { entered.resolve(); await release.promise; return provider.zones }
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: () => provider }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const importing = barrierAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-barrier'] }).then(response => response)
+    await entered.promise
+    const disabling = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'disabled' }).then(response => response)
+    release.resolve()
+
+    try {
+      const [imported, disabled] = await Promise.all([importing, disabling])
+      expect([imported.status, disabled.status]).toEqual([200, 200])
+      const [rows] = await pool.query<(mysql.RowDataPacket & { source_status: string; domain_status: string; error_source: string | null })[]>("SELECT s.status AS source_status, d.status AS domain_status, d.error_source FROM domain_sources s JOIN domains d ON d.source_id=s.id WHERE s.public_id='source-aliyun-a' AND d.remote_id='zone-barrier'")
+      expect(rows).toEqual([{ source_status: 'disabled', domain_status: 'error', error_source: 'sync' }])
+    } finally {
+      provider.listZones = async () => provider.zones
+      await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'connected' })
+      await pool.query("DELETE FROM domains WHERE remote_id='zone-barrier'")
+    }
+  }, 30_000)
+
+  it('serializes credential replacement behind an in-flight account sync', async () => {
+    const entered = deferred()
+    const release = deferred()
+    const oldProvider = new MemoryDnsProvider()
+    const newProvider = new MemoryDnsProvider()
+    const zones = [
+      { remoteId: 'zone-1', name: 'example.com' },
+      { remoteId: 'zone-2', name: 'exclusive.test' },
+      { remoteId: 'zone-3', name: 'race.test' },
+      { remoteId: 'zone-new', name: 'new.example' },
+    ]
+    oldProvider.zones = zones
+    newProvider.zones = zones
+    let blockOldProvider = true
+    oldProvider.listZones = async () => {
+      if (blockOldProvider) { entered.resolve(); await release.promise }
+      return oldProvider.zones
+    }
+    const factory = vi.fn((accessKeyId: string) => accessKeyId === 'LTAI-e2e-account-b' ? newProvider : oldProvider)
+    const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: factory }))
+    expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+
+    const syncing = barrierAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send().then(response => response)
+    await entered.promise
+    const replacing = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account-b', accessKeySecret: 'replacement-secret' }).then(response => response)
+    release.resolve()
+
+    try {
+      const [synced, replaced] = await Promise.all([syncing, replacing])
+      expect([synced.status, replaced.status]).toEqual([200, 200])
+      const validationCalls = factory.mock.calls.filter(([accessKeyId]) => accessKeyId === 'LTAI-e2e-account-b').length
+      expect((await barrierAdmin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send()).status).toBe(200)
+      expect(factory.mock.calls.filter(([accessKeyId]) => accessKeyId === 'LTAI-e2e-account-b')).toHaveLength(validationCalls + 1)
+    } finally {
+      blockOldProvider = false
+      await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account', accessKeySecret: 'e2e-secret' })
+    }
+  }, 30_000)
+
   it('blocks root-record access when legacy namespace data conflicts with an active grant', async () => {
     const [grants] = await pool.query<(mysql.RowDataPacket & { public_id: string; domain_id: number; customer_id: number })[]>("SELECT public_id, domain_id, customer_id FROM root_domain_grants WHERE status='active' LIMIT 1")
     const grant = grants[0]
@@ -168,22 +450,6 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect(namespace.status === 409 ? namespace.body.error.code : grant.body.error.code).toMatch(/^(ROOT_DOMAIN_OCCUPIED|ROOT_DOMAIN_HAS_NAMESPACES)$/)
   })
 
-  it('clears recovered sync errors without hiding DNS inconsistency errors', async () => {
-    expect((await admin.post('/api/domains/sync')).status).toBe(200)
-    const findAliyunZone = async () => {
-      const [rows] = await pool.query<(mysql.RowDataPacket & { id: number; status: string; error_source: string | null })[]>("SELECT d.id, d.status, d.error_source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE s.public_id='source-aliyun' AND d.remote_id='zone-1' LIMIT 1")
-      return rows[0]
-    }
-    const zone = await findAliyunZone()
-
-    await pool.query("UPDATE domains SET status='error', error_source='sync' WHERE id=?", [zone.id])
-    expect((await admin.post('/api/domains/sync')).status).toBe(200)
-    expect(await findAliyunZone()).toMatchObject({ status: 'available', error_source: null })
-
-    await pool.query("UPDATE domains SET status='error', error_source='dns' WHERE id=?", [zone.id])
-    expect((await admin.post('/api/domains/sync')).status).toBe(200)
-    expect(await findAliyunZone()).toMatchObject({ status: 'error', error_source: 'dns' })
-  })
 })
 
 describe.sequential('007 Aliyun credential migration', () => {

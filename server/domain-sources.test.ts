@@ -105,7 +105,7 @@ function memoryRepository(initial: StoredAccount[] = []) {
   return { repository: repository as unknown as MySqlAliyunAccountRepository, methods: repository, rows, audits }
 }
 
-function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider()) {
+function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider(), localDomains: Array<Record<string, unknown>> = []) {
   const memory = memoryRepository(initial)
   const lockEvents: string[] = []
   const connection = {
@@ -118,7 +118,11 @@ function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider()) {
     destroy: vi.fn(),
   } as unknown as PoolConnection
   const db = {
-    query: vi.fn(async (sql: string) => sql.includes('FROM sessions') ? [[{ admin_id: 7 }], []] : [[], []]),
+    query: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM sessions')) return [[{ admin_id: 7 }], []]
+      if (sql.includes('FROM domains d') && sql.includes('JOIN domain_sources s')) return [localDomains, []]
+      return [[], []]
+    }),
     getConnection: vi.fn(async () => connection),
   } as unknown as Pool
   const providers: DnsProviderResolver = {
@@ -141,7 +145,7 @@ function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider()) {
     patch: (path: string) => request(app).patch(path).set('Cookie', 'chengyu_session=admin-token'),
     delete: (path: string) => request(app).delete(path).set('Cookie', 'chengyu_session=admin-token'),
   })
-  return { app, admin, provider, providerFactory, providers, lockEvents, ...memory }
+  return { app, admin, db, connection, provider, providerFactory, providers, lockEvents, ...memory }
 }
 
 describe('Aliyun domain source routes', () => {
@@ -160,6 +164,116 @@ describe('Aliyun domain source routes', () => {
     expect(response.body.accounts).toEqual([account('source-a', 'Production')])
     expect(JSON.stringify(response.body)).not.toContain('LTAI-account-a')
     expect(JSON.stringify(response.body)).not.toContain('secret-a')
+  })
+
+  it('previews selectable zones with imported, legacy, and conflicting ownership states', async () => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue([
+      { remoteId: 'zone-new', name: 'new.example' },
+      { remoteId: 'zone-imported', name: 'imported.example' },
+      { remoteId: 'zone-renamed', name: 'renamed.example' },
+      { remoteId: 'zone-legacy', name: 'legacy.example' },
+      { remoteId: 'zone-conflict', name: 'conflict.example' },
+    ])
+    const { admin, providers } = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+      [
+        { id: 101, source_id: 11, remote_id: 'zone-imported', name: 'old-imported.example', provider: 'aliyun', source_name: 'Production' },
+        { id: 104, source_id: 12, remote_id: 'zone-other-imported', name: 'imported.example', provider: 'aliyun', source_name: 'Other account' },
+        { id: 105, source_id: 11, remote_id: 'zone-renamed', name: 'old-renamed.example', provider: 'aliyun', source_name: 'Production' },
+        { id: 102, source_id: 21, remote_id: 'manual:legacy', name: 'legacy.example.', provider: 'manual', source_name: 'Legacy inventory' },
+        { id: 103, source_id: 12, remote_id: 'zone-conflict', name: 'CONFLICT.example', provider: 'aliyun', source_name: 'Other account' },
+      ],
+    )
+
+    const response = await admin().get('/api/domain-sources/aliyun/source-a/zones')
+
+    expect(response.status).toBe(200)
+    expect(response.body.zones).toEqual([
+      { remoteId: 'zone-new', name: 'new.example', state: 'eligible' },
+      { remoteId: 'zone-imported', name: 'imported.example', state: 'conflict', sourceName: 'Other account' },
+      { remoteId: 'zone-renamed', name: 'renamed.example', state: 'imported' },
+      { remoteId: 'zone-legacy', name: 'legacy.example', state: 'legacy' },
+      { remoteId: 'zone-conflict', name: 'conflict.example', state: 'conflict', sourceName: 'Other account' },
+    ])
+    expect(providers.withSourceProvider).toHaveBeenCalledWith(11, expect.any(Function))
+  })
+
+  it.each([
+    ['remote IDs', [
+      { remoteId: 'zone-duplicate', name: 'first.example' },
+      { remoteId: 'zone-duplicate', name: 'second.example' },
+    ]],
+    ['normalized names', [
+      { remoteId: 'zone-idn', name: 'BÜCHER.Example.' },
+      { remoteId: 'zone-ascii', name: 'xn--bcher-kva.example' },
+    ]],
+  ])('rejects provider snapshots with duplicate %s', async (_label, zones) => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue(zones)
+    const fixture = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+    )
+
+    const response = await fixture.admin().get('/api/domain-sources/aliyun/source-a/zones')
+
+    expect(response.status).toBe(502)
+    expect(response.body.error.code).toBe('PROVIDER_ERROR')
+    expect(fixture.db.query).not.toHaveBeenCalledWith(expect.stringContaining('FROM domains d'), expect.anything())
+  })
+
+  it.each([
+    ['a non-array response', 'invalid'],
+    ['an oversized remote ID', [{ remoteId: 'x'.repeat(129), name: 'valid.example' }]],
+  ])('rejects provider snapshots containing %s', async (_label, zones) => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue(zones)
+    const fixture = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+    )
+
+    const response = await fixture.admin().get('/api/domain-sources/aliyun/source-a/zones')
+
+    expect(response.status).toBe(502)
+    expect(response.body.error.code).toBe('PROVIDER_ERROR')
+  })
+
+  it('refetches the trusted zone snapshot and rejects stale remote IDs before writing', async () => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue([{ remoteId: 'zone-current', name: 'current.example' }])
+    const fixture = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+    )
+
+    const response = await fixture.admin().post('/api/domain-sources/aliyun/source-a/import').send({ remoteIds: ['zone-stale'] })
+
+    expect(response.status).toBe(400)
+    expect(response.body.error.code).toBe('INVALID_ZONE_SELECTION')
+    expect(provider.listZones).toHaveBeenCalledOnce()
+    expect(fixture.methods.internalId).toHaveBeenCalledWith('source-a')
+    expect(fixture.providers.withSourceProvider).toHaveBeenCalledWith(11, expect.any(Function))
+    expect(fixture.db.getConnection).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {},
+    { remoteIds: [] },
+    { remoteIds: ['zone-1', 'zone-1'] },
+    { remoteIds: [1] },
+    { remoteIds: ['zone-1'], extra: true },
+  ])('rejects an invalid remote ID selection before provider access', async body => {
+    const fixture = routeFixture([{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }])
+
+    const response = await fixture.admin().post('/api/domain-sources/aliyun/source-a/import').send(body)
+
+    expect(response.status).toBe(400)
+    expect(response.body.error.code).toBe('INVALID_ZONE_SELECTION')
+    expect(fixture.provider.listZones).not.toHaveBeenCalled()
+    expect(fixture.methods.internalId).not.toHaveBeenCalled()
   })
 
   it('tests and stores a new encrypted account without returning secrets', async () => {

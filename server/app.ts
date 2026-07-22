@@ -65,7 +65,7 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, provider))
   app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, provider))
   app.use('/api/domain-sources/aliyun', requireAdmin(options.db, config.sessionSecret), domainSourceRoutes({ db: options.db, repository: aliyunAccounts, vault, providerFactory: aliyunProviderFactory, providers: providerResolver }))
-  app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db, provider))
+  app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminGrantRoutes(options.db))
   app.use('/api/my', requireAdmin(options.db, config.sessionSecret), customerRoutes(options.db))
   app.use('/api/domains', requireAdmin(options.db, config.sessionSecret), dnsRoutes(options.db, provider))

@@ -34,6 +34,10 @@ export interface DomainAsset {
   subscriptionId?: string
   recordCount: number
   syncedAt: string
+  sourceId?: string
+  sourceName?: string
+  sourceProvider?: 'aliyun' | 'manual'
+  sourceStatus?: 'connected' | 'error' | 'disabled'
 }
 
 export interface Order {

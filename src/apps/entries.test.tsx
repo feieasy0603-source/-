@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { PortalOrder } from '../domain/types'
+import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminApp } from './AdminApp'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
@@ -45,5 +46,19 @@ describe('separate application entries', () => {
     expect(hasPendingCountdown([order])).toBe(true)
     expect(hasPendingCountdown([{ ...order, status: 'review' }])).toBe(false)
     expect(hasPendingCountdown([{ ...order, reservationExpiresAt: undefined }])).toBe(false)
+  })
+
+  it('offers only connected Aliyun domains for administrator-created orders', () => {
+    const state = createDemoState()
+    const base = state.domains[0]
+    state.domains = [
+      { ...base, id: 'saleable', status: 'available', sourceProvider: 'aliyun', sourceStatus: 'connected' },
+      { ...base, id: 'manual', status: 'available', sourceProvider: 'manual', sourceStatus: 'connected' },
+      { ...base, id: 'disabled', status: 'available', sourceProvider: 'aliyun', sourceStatus: 'disabled' },
+      { ...base, id: 'assigned', status: 'assigned', sourceProvider: 'aliyun', sourceStatus: 'connected' },
+    ]
+
+    expect(saleableDomains(state.domains).map(domain => domain.id)).toEqual(['saleable'])
+    expect(selectedSaleableDomainId(state.domains, 'disabled')).toBe('saleable')
   })
 })

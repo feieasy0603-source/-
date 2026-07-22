@@ -62,47 +62,58 @@ describe('API boundary', () => {
     expect(queries.some(sql => sql.startsWith('UPDATE subscriptions'))).toBe(true)
   })
 
-  it('marks Aliyun domains missing from a complete sync snapshot as errors', async () => {
-    const connectionQueries: Array<{ sql: string; values?: unknown[] }> = []
-    const connection = {
-      beginTransaction: async () => undefined,
-      commit: async () => undefined,
-      rollback: async () => undefined,
-      release: () => undefined,
-      query: async (sql: string, values?: unknown[]) => {
-        connectionQueries.push({ sql, values })
-        if (sql.includes('SELECT id FROM domain_sources')) return [[{ id: 7 }], []]
-        return [[], []]
-      },
-    }
+  it.each(['/api/domains/sync', '/api/domains/manual'])('removes the legacy mutation endpoint %s', async path => {
+    const provider = { listZones: vi.fn(async () => []) } as unknown as DnsProvider
+    const writes: string[] = []
     const db = {
       query: async (sql: string) => {
         if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        writes.push(sql)
         return [[], []]
       },
-      getConnection: async () => connection,
     } as unknown as Pool
-    const dnsProvider = { listZones: async () => [{ remoteId: 'zone-current', name: 'current.example' }] } as unknown as DnsProvider
-    const app = createApp({ db, dnsProvider, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
 
-    const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
+    const response = await request(createApp({ db, dnsProvider: provider })).post(path).set('Cookie', 'chengyu_session=admin-token').send({ domains: ['example.com'] })
 
-    expect(response.status).toBe(200)
-    const staleUpdate = connectionQueries.find(item => item.sql.includes("SET status='error'") && item.sql.includes('remote_id NOT IN'))
-    expect(staleUpdate?.values).toEqual([7, 'zone-current'])
-    expect(staleUpdate?.sql).toContain("error_source='sync'")
-    const currentUpsert = connectionQueries.find(item => item.sql.includes('ON DUPLICATE KEY UPDATE') && item.sql.includes('INSERT INTO domains'))
-    expect(currentUpsert?.sql).toContain("error_source='dns'")
+    expect(response.status).toBe(404)
+    expect(provider.listZones).not.toHaveBeenCalled()
+    expect(writes).toEqual([])
   })
 
-  it('does not use legacy environment credentials for domain sync', async () => {
-    const db = { query: async (sql: string) => sql.includes('FROM sessions') ? [[{ admin_id: 1 }], []] : [[], []] } as unknown as Pool
-    const app = createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
+  it('creates an administrator order from one locked eligibility transaction', async () => {
+    const queries: string[] = []
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit: vi.fn(async () => undefined),
+      rollback: vi.fn(async () => undefined),
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql)
+        if (sql.includes('FROM customers')) return [[{ id: 4 }], []]
+        if (sql.includes('FROM domains d')) return [[{ id: 7 }], []]
+        return [{ affectedRows: 1 }, []]
+      }),
+    }
+    const db = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        return [[], []]
+      }),
+      getConnection: vi.fn(async () => connection),
+    } as unknown as Pool
 
-    const response = await request(app).post('/api/domains/sync').set('Cookie', 'chengyu_session=admin-token')
+    const response = await request(createApp({ db, dnsProvider: {} as DnsProvider }))
+      .post('/api/orders')
+      .set('Cookie', 'chengyu_session=admin-token')
+      .send({ customerId: 'customer-1', domainId: 'domain-1', serviceName: 'example.com', plan: 'root', cycle: 'yearly', amount: 299 })
 
-    expect(response.status).toBe(503)
-    expect(response.body.error.code).toBe('CREDENTIALS_UNAVAILABLE')
+    expect(response.status).toBe(201)
+    expect(connection.beginTransaction).toHaveBeenCalledOnce()
+    expect(queries.find(sql => sql.includes('FROM domains d'))).toContain('FOR UPDATE')
+    expect(queries.some(sql => sql.startsWith('INSERT INTO orders'))).toBe(true)
+    expect(connection.commit).toHaveBeenCalledOnce()
+    expect(connection.rollback).not.toHaveBeenCalled()
+    expect(connection.release).toHaveBeenCalledOnce()
   })
 
   it('rolls back all local writes before compensating a failed admin DNS create', async () => {
