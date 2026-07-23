@@ -1,4 +1,4 @@
-import type { AliyunAccount, AliyunZoneChoice, BillingCycle, DnsRecord, DnsRecordInput, ImportDomainsResult, Order, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
+import type { AdminOrderInput, AliyunAccount, AliyunZoneChoice, BillingCycle, DnsRecord, DnsRecordInput, ImportDomainsResult, PaymentCapabilities, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
 
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly fields?: Record<string, string>) { super(message) }
@@ -13,6 +13,8 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     if (!response.ok) throw new ApiError(response.status, body.error?.code ?? 'REQUEST_FAILED', body.error?.message ?? '请求失败', body.error?.fields)
     return body as T
   }
+
+  const createAdminOrder = ({ customerId, domainId, plan, cycle, prefix, amount }: AdminOrderInput) => request<PlatformState>('/api/orders', { method: 'POST', body: JSON.stringify({ customerId, domainId, plan, cycle, prefix, amount }) })
 
   return {
     getSession: () => request<{ user: { id: number; email?: string } }>('/api/me'),
@@ -29,7 +31,9 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     importAliyunDomains: (id: string, remoteIds: string[]) => request<ImportDomainsResult>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/import`, { method: 'POST', body: JSON.stringify({ remoteIds }) }),
     syncAliyunAccount: (id: string) => request<{ synced: number; missing: number; conflicts: number }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
     removeDomainAsset: (domainId: string) => request<void>(`/api/domains/${encodeURIComponent(domainId)}`, { method: 'DELETE' }),
-    createOrder: (order: Order) => request<PlatformState>('/api/orders', { method: 'POST', body: JSON.stringify(order) }),
+    createAdminOrder,
+    createOrder: createAdminOrder,
+    cancelOrder: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { method: 'POST' }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
     confirmPayment: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/payment-confirm`, { method: 'POST' }),
     toggleRenewal: (subscriptionId: string) => request<PlatformState>(`/api/my/subscriptions/${encodeURIComponent(subscriptionId)}/renewal`, { method: 'PATCH' }),
@@ -45,6 +49,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     portalLogout: () => request<void>('/api/portal/auth/logout', { method: 'POST' }),
     portalForgotPassword: (email: string) => request('/api/portal/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
     portalResetPassword: (email: string, code: string, password: string) => request('/api/portal/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, code, password }) }),
+    portalCapabilities: () => request<PaymentCapabilities>('/api/portal/capabilities'),
     portalDomains: () => request<PortalDomain[]>('/api/portal/domains'),
     portalAvailability: (domainId: string, prefix: string) => request<{ available: boolean; prefix: string; fqdn: string }>(`/api/portal/domains/${encodeURIComponent(domainId)}/availability?prefix=${encodeURIComponent(prefix)}`),
     portalCreateOrder: (domainId: string, prefix: string, cycle: BillingCycle, paymentMethod: 'alipay' | 'offline') => request<{ order: PortalOrder & { namespaceId: string; expiresInSeconds: number } }>('/api/portal/domains/orders', { method: 'POST', body: JSON.stringify({ domainId, prefix, cycle, paymentMethod }) }),

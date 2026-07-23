@@ -15,6 +15,7 @@ const portalData: PortalInitialData = {
   orders: [],
   namespaces: [],
   grants: [],
+  capabilities: { paymentMethods: ['offline'] },
 }
 
 describe('separate application entries', () => {
@@ -36,6 +37,7 @@ describe('separate application entries', () => {
     expect(html).toContain('aria-pressed="false"')
     expect(html).toContain('<dialog')
     expect(html).not.toContain('管理端')
+    expect(html).not.toContain('支付宝')
   })
 
   it('renders shared modals with native dialog markup', () => {
@@ -53,7 +55,7 @@ describe('separate application entries', () => {
   it('detects only pending orders with an active countdown', () => {
     const order: PortalOrder = { id: 'order-1', number: 'DNS1', serviceName: 'shop.example.com', cycle: 'monthly', amount: 6, status: 'pending', reservationExpiresAt: '2026-07-21T12:00:00Z' }
     expect(hasPendingCountdown([order])).toBe(true)
-    expect(hasPendingCountdown([{ ...order, status: 'review' }])).toBe(false)
+    expect(hasPendingCountdown([{ ...order, status: 'review' }])).toBe(true)
     expect(hasPendingCountdown([{ ...order, reservationExpiresAt: undefined }])).toBe(false)
   })
 

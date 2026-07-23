@@ -120,6 +120,16 @@ export interface Activity {
   createdAt: string
 }
 
+export interface DashboardSummary {
+  reviewOrderCount: number
+  activeSubscriptionCount: number
+  activeDomainCount: number
+  expiringSubscriptionCount: number
+  expiredSubscriptionCount: number
+  confirmedRevenue: number
+  errorDomains: string[]
+}
+
 export interface PlatformState {
   plans: Plan[]
   customers: Customer[]
@@ -129,6 +139,20 @@ export interface PlatformState {
   records: DnsRecord[]
   activities: Activity[]
   lastSyncAt: string
+  dashboard: DashboardSummary
+}
+
+export interface AdminOrderInput {
+  customerId: string
+  domainId: string
+  plan: PlanKind
+  cycle: BillingCycle
+  prefix?: string
+  amount?: number
+}
+
+export interface PaymentCapabilities {
+  paymentMethods: Array<'alipay' | 'offline'>
 }
 
 export interface PortalDomain { id: string; name: string; status: string; monthlyPrice: number; yearlyPrice: number; rootMonthlyPrice: number; rootYearlyPrice: number }

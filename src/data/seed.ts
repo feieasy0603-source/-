@@ -57,5 +57,14 @@ export function createDemoState(): PlatformState {
       { id: 'act-5', type: 'customer', title: '新客户完成开户', detail: '罗然 · 自由开发者', createdAt: '7月18日' },
     ],
     lastSyncAt: '2026-07-20 09:42',
+    dashboard: {
+      reviewOrderCount: 2,
+      activeSubscriptionCount: 3,
+      activeDomainCount: 3,
+      expiringSubscriptionCount: 1,
+      expiredSubscriptionCount: 0,
+      confirmedRevenue: 677,
+      errorDomains: ['cloudnote.cn'],
+    },
   }
 }

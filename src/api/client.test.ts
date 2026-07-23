@@ -39,4 +39,18 @@ describe('frontend API client', () => {
 
     expect(fetcher).toHaveBeenCalledWith('/api/domains/domain%2Fa', expect.objectContaining({ method: 'DELETE' }))
   })
+
+  it('uses payment capabilities and server-owned order endpoints', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ paymentMethods: ['offline'] }), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const client = createApiClient(fetcher)
+
+    await client.portalCapabilities()
+    await client.cancelOrder('order/a')
+    const adminInput = { customerId: 'customer-1', domainId: 'domain-1', plan: 'subdomain' as const, cycle: 'monthly' as const, prefix: 'shop', amount: 6, serviceName: 'forged.example', source: 'customer' }
+    await client.createAdminOrder(adminInput)
+
+    expect(fetcher).toHaveBeenCalledWith('/api/portal/capabilities', expect.objectContaining({ credentials: 'include' }))
+    expect(fetcher).toHaveBeenCalledWith('/api/orders/order%2Fa/cancel', expect.objectContaining({ method: 'POST' }))
+    expect(fetcher).toHaveBeenCalledWith('/api/orders', expect.objectContaining({ method: 'POST', body: JSON.stringify({ customerId: 'customer-1', domainId: 'domain-1', plan: 'subdomain', cycle: 'monthly', prefix: 'shop', amount: 6 }) }))
+  })
 })
