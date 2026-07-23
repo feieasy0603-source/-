@@ -5,7 +5,7 @@ import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-cha
 import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
 import { mapNamespaceHost, NamespaceRuleError, normalizeNamespace } from '../namespace-rules.js'
-import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder } from '../order-integrity.js'
+import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder, extendOfflineReview } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
@@ -48,7 +48,18 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
     } catch (error) { await connection.rollback(); if ((error as { code?: string }).code === 'ER_DUP_ENTRY') next(new ApiError(409, 'NAMESPACE_OCCUPIED', '该二级域名已被占用')); else next(error) } finally { connection.release() }
   })
   router.get('/orders/mine', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query<(RowDataPacket & { amount: string })[]>('SELECT public_id AS id, number, service_name AS serviceName, cycle, amount, status, payment_method AS paymentMethod, payment_status AS paymentStatus, reservation_expires_at AS reservationExpiresAt, payment_proof AS paymentProof, created_at AS createdAt FROM orders WHERE customer_id=? ORDER BY created_at DESC', [customerId(request)]); response.json(rows.map(row => ({ ...row, amount: Number(row.amount) }))) } catch (error) { next(error) } })
-  router.post('/orders/:orderId/offline-proof', async (request: PortalRequest, response, next) => { try { const proof = String(request.body?.proof ?? '').trim(); if (!proof || proof.length > 1000) throw new ApiError(400, 'INVALID_PROOF', '请填写有效的付款凭证'); const [result] = await requireDb().query<ResultSetHeader>("UPDATE orders SET status='review', payment_method='offline', payment_status='pending', payment_proof=? WHERE public_id=? AND customer_id=? AND status='pending' AND (reservation_expires_at IS NULL OR reservation_expires_at>UTC_TIMESTAMP(6))", [proof, request.params.orderId, customerId(request)]); if (!result.affectedRows) throw new ApiError(409, 'ORDER_NOT_PAYABLE', '订单已过期或不可付款'); response.json({ status: 'review', paymentStatus: 'pending' }) } catch (error) { next(error) } })
+  router.post('/orders/:orderId/offline-proof', async (request: PortalRequest, response, next) => {
+    const database = requireDb()
+    const connection = await database.getConnection()
+    try {
+      const proof = String(request.body?.proof ?? '').trim()
+      if (!proof || proof.length > 1000) throw new ApiError(400, 'INVALID_PROOF', '请填写有效的付款凭证')
+      await connection.beginTransaction()
+      await extendOfflineReview(connection, routeParam(request.params.orderId), customerId(request), proof)
+      await connection.commit()
+      response.json({ status: 'review', paymentStatus: 'pending' })
+    } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }
+  })
   router.get('/namespaces/mine', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query<(RowDataPacket & { autoRenew: number })[]>("SELECT n.public_id AS id, d.public_id AS domainId, n.normalized_prefix AS prefix, n.fqdn, n.status, s.expires_at AS expiresAt, s.auto_renew AS autoRenew FROM domain_namespaces n JOIN domains d ON d.id=n.domain_id LEFT JOIN subscriptions s ON s.id=n.subscription_id WHERE n.customer_id=? AND n.status IN ('active','suspended') ORDER BY n.fqdn", [customerId(request)]); response.json(rows.map(row => ({ ...row, autoRenew: Boolean(row.autoRenew) }))) } catch (error) { next(error) } })
   router.patch('/namespaces/:namespaceId/renewal', async (request: PortalRequest, response, next) => { try { const enabled = request.body?.enabled; if (typeof enabled !== 'boolean') throw new ApiError(400, 'INVALID_INPUT', '自动续费状态无效'); const [result] = await requireDb().query<ResultSetHeader>("UPDATE subscriptions s JOIN domain_namespaces n ON n.subscription_id=s.id SET s.auto_renew=? WHERE n.public_id=? AND n.customer_id=? AND n.status IN ('active','suspended')", [enabled, routeParam(request.params.namespaceId), customerId(request)]); if (!result.affectedRows) throw new ApiError(404, 'NAMESPACE_NOT_FOUND', '命名空间不存在或无权访问'); response.json({ autoRenew: enabled }) } catch (error) { next(error) } })
   router.get('/namespaces/:namespaceId/records', async (request: PortalRequest, response, next) => { try { const namespace = await ownedNamespace(requireDb(), routeParam(request.params.namespaceId), customerId(request)); const [rows] = await requireDb().query('SELECT public_id AS id, type, host, value, ttl, priority, enabled, updated_at AS updatedAt FROM dns_records WHERE namespace_id=? ORDER BY updated_at DESC', [namespace.id]); response.json({ namespace: { id: namespace.public_id, fqdn: namespace.fqdn }, records: rows }) } catch (error) { next(error) } })

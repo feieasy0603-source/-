@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { Router as createRouter } from 'express'
 import type { Pool, RowDataPacket } from 'mysql2/promise'
 import { ApiError } from '../errors.js'
-import { createAdminOrder } from '../order-integrity.js'
+import { assertOrderActivation, createAdminOrder, lockOrderByPublicId, releaseUnpaidOrder } from '../order-integrity.js'
 import { loadPlatformState } from '../platform-data.js'
-import { activatePaidOrder, type PayableOrder } from '../payment/orders.js'
+import { activatePaidOrder } from '../payment/orders.js'
 
 function nonNegativeNumber(value: unknown): number | null {
   if ((typeof value !== 'number' && typeof value !== 'string') || value === '') return null
@@ -38,16 +38,28 @@ export function platformRoutes(db: Pool | null) {
     } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }
   })
 
+  router.post('/orders/:id/cancel', async (request, response, next) => {
+    const database = requireDb()
+    const connection = await database.getConnection()
+    try {
+      await connection.beginTransaction()
+      const order = await lockOrderByPublicId(connection, request.params.id)
+      if (!await releaseUnpaidOrder(connection, order, 'admin_cancelled')) throw new ApiError(409, 'ORDER_NOT_CANCELLABLE', '订单当前不可取消')
+      await connection.commit()
+      response.json(await loadPlatformState(database))
+    } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }
+  })
+
   router.post('/orders/:id/payment-confirm', async (request, response, next) => {
     const database = requireDb()
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
-      const [orders] = await connection.query<PayableOrder[]>('SELECT id, number, customer_id, domain_id, namespace_id, service_name, plan_kind, cycle, amount, status FROM orders WHERE public_id = ? AND status = ? FOR UPDATE', [request.params.id, 'review'])
-      const order = orders[0]
-      if (!order) throw new ApiError(409, 'ORDER_NOT_REVIEWABLE', '订单不是待确认状态')
-      await activatePaidOrder(connection, order)
+      const order = await lockOrderByPublicId(connection, request.params.id)
+      if (order.status !== 'review') throw new ApiError(409, 'ORDER_NOT_REVIEWABLE', '订单不是待确认状态')
+      await assertOrderActivation(connection, order)
       await connection.query("INSERT INTO payment_transactions (public_id, order_id, provider, provider_trade_no, status, amount, raw_payload, paid_at) VALUES (?, ?, 'offline', ?, 'success', ?, ?, UTC_TIMESTAMP(6))", [`payment-${randomUUID()}`, order.id, `offline-${order.id}-${Date.now()}`, Number(order.amount), JSON.stringify({ proof: request.body?.note ?? 'admin-confirmed' })])
+      await activatePaidOrder(connection, order)
       await connection.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'payment.offline.confirmed', 'order', ?, ?)", [(request as typeof request & { adminId?: number }).adminId ?? null, order.number, JSON.stringify({ amount: Number(order.amount) })])
       const [users] = await connection.query<(RowDataPacket & { id: number; email: string })[]>('SELECT id, email FROM users WHERE customer_id=? LIMIT 1', [order.customer_id])
       if (users[0]) await connection.query("INSERT INTO notifications (public_id, user_id, email, template, payload) VALUES (?, ?, ?, 'offline_payment_confirmed', ?)", [`notification-${randomUUID()}`, users[0].id, users[0].email, JSON.stringify({ orderNumber: order.number, serviceName: order.service_name, amount: Number(order.amount) })])

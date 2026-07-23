@@ -178,6 +178,8 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect(created.status).toBe(201); const orderId = created.body.order.id
     expect((await second.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'shop', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
     expect((await first.post(`/api/portal/domains/orders/${orderId}/offline-proof`).send({ proof: 'bank transfer 8206' })).status).toBe(200)
+    const [reviewedOrder] = await pool.query<(mysql.RowDataPacket & { has_review_hold: number })[]>('SELECT reservation_expires_at>=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1430 MINUTE) AS has_review_hold FROM orders WHERE public_id=?', [orderId])
+    expect(reviewedOrder[0].has_review_hold).toBe(1)
     expect((await admin.post(`/api/orders/${orderId}/payment-confirm`).send()).status).toBe(200)
 
     const namespace = (await first.get('/api/portal/domains/namespaces/mine')).body[0]
@@ -378,6 +380,176 @@ describe.sequential('MySQL-backed portal workflow', () => {
       await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-reused-grant')")
       await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-reused-grant')")
       await pool.query("DELETE FROM domains WHERE public_id='domain-reused-grant'")
+    }
+  })
+
+  it('rejects payment confirmation after its source becomes unavailable without recording a payment', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-payment-guard',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-payment-guard','payment-guard.test','available')")
+
+    try {
+      const created = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-payment-guard', plan: 'subdomain', prefix: 'guarded', cycle: 'monthly' })
+      expect(created.status).toBe(201)
+      const order = created.body.orders.find((item: { serviceName: string }) => item.serviceName === 'guarded.payment-guard.test')
+      await pool.query("UPDATE domain_sources SET status='disabled' WHERE public_id='source-aliyun-a'")
+
+      const rejected = await admin.post(`/api/orders/${order.id}/payment-confirm`).send()
+      expect(rejected.status).toBe(409)
+      expect(rejected.body.error.code).toBe('DOMAIN_SOURCE_UNAVAILABLE')
+      const [payments] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM payment_transactions WHERE order_id=(SELECT id FROM orders WHERE public_id=?)', [order.id])
+      expect(payments).toEqual([])
+
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE public_id='source-aliyun-a'")
+      expect((await admin.post(`/api/orders/${order.id}/payment-confirm`).send()).status).toBe(200)
+      expect((await admin.post(`/api/orders/${order.id}/payment-confirm`).send()).status).toBe(409)
+      const [appliedPayments] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM payment_transactions WHERE order_id=(SELECT id FROM orders WHERE public_id=?)', [order.id])
+      expect(appliedPayments).toHaveLength(1)
+    } finally {
+      await pool.query("UPDATE domain_sources SET status='connected' WHERE public_id='source-aliyun-a'")
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-payment-guard'))")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-payment-guard')")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-payment-guard')")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-payment-guard')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-payment-guard'")
+    }
+  })
+
+  it('rejects and releases expired review root orders', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-expired-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-expired-root','expired-root.test','available')")
+
+    try {
+      const created = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-expired-root', plan: 'root', cycle: 'monthly' })
+      expect(created.status).toBe(201)
+      const order = created.body.orders.find((item: { domainId: string; plan: string }) => item.domainId === 'domain-expired-root' && item.plan === 'root')
+      await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [order.id])
+
+      const rejected = await admin.post(`/api/orders/${order.id}/payment-confirm`).send()
+      expect(rejected.status).toBe(409)
+      expect(rejected.body.error.code).toBe('ORDER_EXPIRED')
+      const [payments] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM payment_transactions WHERE order_id=(SELECT id FROM orders WHERE public_id=?)', [order.id])
+      expect(payments).toEqual([])
+
+      expect((await runMaintenanceJobs(pool)).released).toBe(1)
+      const [orders] = await pool.query<(mysql.RowDataPacket & { status: string; payment_status: string })[]>('SELECT status, payment_status FROM orders WHERE public_id=?', [order.id])
+      const [grants] = await pool.query<(mysql.RowDataPacket & { status: string; order_id: number | null })[]>('SELECT status, order_id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-expired-root'])
+      expect(orders[0]).toMatchObject({ status: 'cancelled', payment_status: 'failed' })
+      expect(grants[0]).toMatchObject({ status: 'revoked', order_id: null })
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-expired-root'))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-expired-root')")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-expired-root')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-expired-root')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-expired-root'")
+    }
+  })
+
+  it('cancels the old order before reusing an expired namespace reservation', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string; email: string })[]>("SELECT c.id, c.public_id, u.email FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email IN ('first@example.com','second@example.com') ORDER BY u.email")
+    const firstCustomer = customers.find(customer => customer.email === 'first@example.com')!
+    const secondCustomer = customers.find(customer => customer.email === 'second@example.com')!
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-namespace-reuse',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-namespace-reuse','namespace-reuse.test','available')")
+
+    try {
+      const firstOrder = await admin.post('/api/orders').send({ customerId: firstCustomer.public_id, domainId: 'domain-namespace-reuse', plan: 'subdomain', prefix: 'reused', cycle: 'monthly' })
+      expect(firstOrder.status).toBe(201)
+      const oldOrder = firstOrder.body.orders.find((item: { serviceName: string }) => item.serviceName === 'reused.namespace-reuse.test')
+      await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [oldOrder.id])
+      await pool.query('UPDATE domain_namespaces SET reserved_until=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE order_id=(SELECT id FROM orders WHERE public_id=?)', [oldOrder.id])
+
+      const replacement = await admin.post('/api/orders').send({ customerId: secondCustomer.public_id, domainId: 'domain-namespace-reuse', plan: 'subdomain', prefix: 'reused', cycle: 'yearly' })
+      expect(replacement.status).toBe(201)
+      const [oldRows] = await pool.query<(mysql.RowDataPacket & { status: string; payment_status: string })[]>('SELECT status, payment_status FROM orders WHERE public_id=?', [oldOrder.id])
+      const [namespaceRows] = await pool.query<(mysql.RowDataPacket & { customer_id: number; order_id: number })[]>('SELECT n.customer_id, n.order_id FROM domain_namespaces n WHERE n.domain_id=(SELECT id FROM domains WHERE public_id=?) AND n.normalized_prefix=?', ['domain-namespace-reuse', 'reused'])
+      const [newOrderRows] = await pool.query<(mysql.RowDataPacket & { id: number; customer_id: number })[]>("SELECT id, customer_id FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id=?) AND status='review'", ['domain-namespace-reuse'])
+      expect(oldRows[0]).toMatchObject({ status: 'cancelled', payment_status: 'failed' })
+      expect(namespaceRows[0]).toMatchObject({ customer_id: secondCustomer.id, order_id: newOrderRows[0].id })
+      expect(newOrderRows[0].customer_id).toBe(secondCustomer.id)
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-namespace-reuse'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-namespace-reuse')")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-namespace-reuse')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-namespace-reuse'")
+    }
+  })
+
+  it('allows an administrator to cancel an unpaid reservation and release its namespace', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-admin-cancel',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-admin-cancel','admin-cancel.test','available')")
+
+    try {
+      const created = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-admin-cancel', plan: 'subdomain', prefix: 'cancelled', cycle: 'monthly' })
+      expect(created.status).toBe(201)
+      const order = created.body.orders.find((item: { serviceName: string }) => item.serviceName === 'cancelled.admin-cancel.test')
+
+      const cancelled = await admin.post(`/api/orders/${order.id}/cancel`).send()
+      expect(cancelled.status).toBe(200)
+      const [orders] = await pool.query<(mysql.RowDataPacket & { status: string; payment_status: string })[]>('SELECT status, payment_status FROM orders WHERE public_id=?', [order.id])
+      const [namespaces] = await pool.query<(mysql.RowDataPacket & { status: string; order_id: number | null; reserved_until: Date | null })[]>('SELECT status, order_id, reserved_until FROM domain_namespaces WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-admin-cancel'])
+      expect(orders[0]).toMatchObject({ status: 'cancelled', payment_status: 'failed' })
+      expect(namespaces[0]).toMatchObject({ status: 'released', order_id: null, reserved_until: null })
+      expect((await admin.post(`/api/orders/${order.id}/cancel`).send()).status).toBe(409)
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-admin-cancel'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-admin-cancel')")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-admin-cancel')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-admin-cancel'")
+    }
+  })
+
+  it('repairs a consistently owned legacy root subscription before it renews', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string })[]>("SELECT c.id, c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    const customer = customers[0]
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-legacy-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-legacy-root','legacy-root.test','available')")
+
+    try {
+      const [originalOrders] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-legacy-root', 'DNSLEGACYROOT', ?, (SELECT id FROM domains WHERE public_id='domain-legacy-root'), 'legacy-root.test', 'root', 'monthly', 29, 'admin', 'active', 'offline', 'paid')", [customer.id])
+      const [subscriptions] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-legacy-root', ?, ?, (SELECT id FROM domains WHERE public_id='domain-legacy-root'), 'legacy-root.test', 'root', 'monthly', 'expiring', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 1 DAY), TRUE)", [originalOrders.insertId, customer.id])
+      await pool.query("UPDATE domains SET status='assigned', customer_id=?, subscription_id=? WHERE public_id='domain-legacy-root'", [customer.id, subscriptions.insertId])
+
+      await runMaintenanceJobs(pool)
+      const [renewals] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT public_id FROM orders WHERE renewal_of=? AND source='renewal'", [originalOrders.insertId])
+      expect(renewals).toHaveLength(1)
+      expect((await first.post(`/api/portal/domains/orders/${renewals[0].public_id}/offline-proof`).send({ proof: 'legacy renewal transfer' })).status).toBe(200)
+      const [grants] = await pool.query<(mysql.RowDataPacket & { status: string; customer_id: number; order_id: number | null })[]>('SELECT status, customer_id, order_id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-legacy-root'])
+      const [audit] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM audit_logs WHERE action='root_grant.legacy_repaired' AND resource_id=(SELECT CAST(id AS CHAR) FROM domains WHERE public_id='domain-legacy-root')")
+      expect(grants[0]).toMatchObject({ status: 'active', customer_id: customer.id, order_id: originalOrders.insertId })
+      expect(audit).toHaveLength(1)
+      expect((await admin.post(`/api/orders/${renewals[0].public_id}/payment-confirm`).send()).status).toBe(200)
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-root'))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-root')")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-root')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-root')")
+      await pool.query("DELETE FROM audit_logs WHERE action='root_grant.legacy_repaired' AND resource_id=(SELECT CAST(id AS CHAR) FROM domains WHERE public_id='domain-legacy-root')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-legacy-root'")
+    }
+  })
+
+  it('does not repair a legacy root subscription with conflicting domain ownership', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string; email: string })[]>("SELECT c.id, c.public_id, u.email FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email IN ('first@example.com','second@example.com') ORDER BY u.email")
+    const firstCustomer = customers.find(customer => customer.email === 'first@example.com')!
+    const secondCustomer = customers.find(customer => customer.email === 'second@example.com')!
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-legacy-conflict',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-legacy-conflict','legacy-conflict.test','available')")
+
+    try {
+      const [originalOrders] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-legacy-conflict', 'DNSLEGACYCONFLICT', ?, (SELECT id FROM domains WHERE public_id='domain-legacy-conflict'), 'legacy-conflict.test', 'root', 'monthly', 29, 'admin', 'active', 'offline', 'paid')", [firstCustomer.id])
+      const [subscriptions] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-legacy-conflict', ?, ?, (SELECT id FROM domains WHERE public_id='domain-legacy-conflict'), 'legacy-conflict.test', 'root', 'monthly', 'expiring', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 1 DAY), TRUE)", [originalOrders.insertId, firstCustomer.id])
+      await pool.query("UPDATE domains SET status='assigned', customer_id=?, subscription_id=? WHERE public_id='domain-legacy-conflict'", [secondCustomer.id, subscriptions.insertId])
+
+      await runMaintenanceJobs(pool)
+      const [renewals] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT public_id FROM orders WHERE renewal_of=? AND source='renewal'", [originalOrders.insertId])
+      const rejected = await first.post(`/api/portal/domains/orders/${renewals[0].public_id}/offline-proof`).send({ proof: 'conflicting legacy renewal' })
+      expect(rejected.status).toBe(409)
+      expect(rejected.body.error.code).toBe('LEGACY_ROOT_OWNERSHIP_CONFLICT')
+      const [grants] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-legacy-conflict'])
+      expect(grants).toEqual([])
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict'))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict')")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-legacy-conflict'")
     }
   })
 
