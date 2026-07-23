@@ -59,6 +59,18 @@ describe('API boundary', () => {
     expect((await request(app).get('/api/me').set('Cookie', 'chengyu_portal_session=portal-token')).status).toBe(401)
   })
 
+  it('reports only configured portal payment methods', async () => {
+    const db = {
+      query: async (sql: string) => sql.includes('FROM user_sessions') ? [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []] : [[], []],
+    } as unknown as Pool
+    const app = createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } })
+
+    const response = await request(app).get('/api/portal/capabilities').set('Cookie', 'chengyu_portal_session=portal-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ paymentMethods: ['offline'] })
+  })
+
   it('lets a customer update auto-renewal only through the portal session', async () => {
     const queries: string[] = []
     const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool

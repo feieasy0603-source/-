@@ -414,6 +414,31 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
   })
 
+  it('rejects Alipay orders before reserving resources when no provider is configured', async () => {
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-no-alipay-sub',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-no-alipay-sub','no-alipay-sub.test','available'), ('domain-no-alipay-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-no-alipay-root','no-alipay-root.test','available')")
+    const noAlipayApp = createApp({ db: pool, config: { ...config, alipayAppId: undefined, alipayPrivateKey: undefined, alipayPublicKey: undefined }, dnsProvider: dns })
+    const noAlipayCustomer = request.agent(noAlipayApp)
+
+    try {
+      expect((await noAlipayCustomer.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(200)
+      const subdomain = await noAlipayCustomer.post('/api/portal/domains/orders').send({ domainId: 'domain-no-alipay-sub', prefix: 'blocked', cycle: 'monthly', paymentMethod: 'alipay' })
+      const root = await noAlipayCustomer.post('/api/portal/root-grants').send({ domainId: 'domain-no-alipay-root', useCase: 'payment capability test', contact: 'first@example.com', cycle: 'monthly', paymentMethod: 'alipay' })
+      expect(subdomain.status).toBe(409)
+      expect(subdomain.body.error.code).toBe('ALIPAY_NOT_CONFIGURED')
+      expect(root.status).toBe(409)
+      expect(root.body.error.code).toBe('ALIPAY_NOT_CONFIGURED')
+      const [orders] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-no-alipay-sub')")
+      const [grants] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-no-alipay-root')")
+      expect(orders).toEqual([])
+      expect(grants).toEqual([])
+    } finally {
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-no-alipay-sub','domain-no-alipay-root'))")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-no-alipay-sub')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-no-alipay-root')")
+      await pool.query("DELETE FROM domains WHERE public_id IN ('domain-no-alipay-sub','domain-no-alipay-root')")
+    }
+  })
+
   it('rejects and releases expired review root orders', async () => {
     const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
     await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-expired-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-expired-root','expired-root.test','available')")

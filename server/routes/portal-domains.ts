@@ -5,7 +5,7 @@ import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-cha
 import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
 import { mapNamespaceHost, NamespaceRuleError, normalizeNamespace } from '../namespace-rules.js'
-import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder, extendOfflineReview } from '../order-integrity.js'
+import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder, extendOfflineReview, type PortalOrderRouteOptions } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
@@ -19,7 +19,7 @@ function customerId(request: PortalRequest): number { if (!request.customerId) t
 function routeParam(value: string | string[]): string { const result = Array.isArray(value) ? value[0] : value; if (!result) throw new ApiError(400, 'INVALID_ROUTE_PARAMETER', '路由参数无效'); return result }
 function prefix(value: unknown): string { try { return normalizeNamespace(String(value ?? '')) } catch (error) { if (error instanceof NamespaceRuleError) throw new ApiError(400, error.code, error.message); throw error } }
 
-export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolver) {
+export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolver, routeOptions: PortalOrderRouteOptions = { alipayAvailable: false }) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
 
@@ -37,10 +37,12 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
     } catch (error) { next(error) }
   })
   router.post('/orders', async (request: PortalRequest, response, next) => {
+    const paymentMethod = request.body?.paymentMethod ?? (routeOptions.alipayAvailable ? 'alipay' : 'offline')
+    if (paymentMethod === 'alipay' && !routeOptions.alipayAvailable) return next(new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款'))
     const database = requireDb(); const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
-      const order = await createCustomerSubdomainOrder(connection, { customerId: customerId(request), domainPublicId: String(request.body?.domainId ?? ''), prefix: request.body?.prefix, cycle: request.body?.cycle ?? 'monthly', paymentMethod: request.body?.paymentMethod ?? 'alipay' })
+      const order = await createCustomerSubdomainOrder(connection, { customerId: customerId(request), domainPublicId: String(request.body?.domainId ?? ''), prefix: request.body?.prefix, cycle: request.body?.cycle ?? 'monthly', paymentMethod })
       const [users] = await connection.query<(RowDataPacket & { id: number; email: string })[]>('SELECT id, email FROM users WHERE customer_id=? LIMIT 1', [customerId(request)])
       if (users[0]) await connection.query("INSERT INTO notifications (public_id, user_id, email, template, payload) VALUES (?, ?, ?, 'order_created', ?)", [`notification-${randomUUID()}`, users[0].id, users[0].email, JSON.stringify({ orderNumber: order.number, serviceName: order.serviceName, amount: order.amount })])
       await connection.commit()

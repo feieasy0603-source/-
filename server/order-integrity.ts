@@ -11,6 +11,10 @@ export type ManagedPlan = 'root' | 'subdomain'
 export type ManagedSource = 'customer' | 'admin' | 'renewal'
 export type ManagedCycle = 'monthly' | 'yearly'
 
+export interface PortalOrderRouteOptions {
+  alipayAvailable: boolean
+}
+
 export interface CreatedManagedOrder {
   id: number
   publicId: string

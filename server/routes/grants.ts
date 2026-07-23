@@ -4,7 +4,7 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql
 import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-change.js'
 import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
-import { createApprovedRootGrantOrder } from '../order-integrity.js'
+import { createApprovedRootGrantOrder, type PortalOrderRouteOptions } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
@@ -14,7 +14,7 @@ interface GrantRecordRow extends RowDataPacket { id: number; public_id: string; 
 function owner(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
 function routeParam(value: string | string[]): string { const result = Array.isArray(value) ? value[0] : value; if (!result) throw new ApiError(400, 'INVALID_ROUTE_PARAMETER', '路由参数无效'); return result }
 
-export function portalGrantRoutes(db: Pool | null, providers: DnsProviderResolver) {
+export function portalGrantRoutes(db: Pool | null, providers: DnsProviderResolver, routeOptions: PortalOrderRouteOptions = { alipayAvailable: false }) {
   const router = createRouter(); const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
   router.get('/', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query('SELECT g.public_id AS id, d.public_id AS domainId, d.name AS domainName, g.status, g.use_case AS useCase, g.contact, g.cycle, g.payment_method AS paymentMethod, g.reviewed_at AS reviewedAt, g.created_at AS createdAt FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id WHERE g.customer_id=? ORDER BY g.created_at DESC', [owner(request)]); response.json(rows) } catch (error) { next(error) } })
   router.post('/', async (request: PortalRequest, response, next) => {
@@ -22,6 +22,7 @@ export function portalGrantRoutes(db: Pool | null, providers: DnsProviderResolve
     try {
       const useCase = String(request.body?.useCase ?? '').trim(); const contact = String(request.body?.contact ?? '').trim(); const cycle = String(request.body?.cycle ?? 'yearly'); const paymentMethod = String(request.body?.paymentMethod ?? 'offline')
       if (!useCase || !contact || useCase.length > 1000 || contact.length > 255 || !['monthly', 'yearly'].includes(cycle) || !['alipay', 'offline'].includes(paymentMethod)) throw new ApiError(400, 'INVALID_GRANT_REQUEST', '请填写用途、联系人、订阅周期和付款方式')
+      if (paymentMethod === 'alipay' && !routeOptions.alipayAvailable) throw new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款')
       await connection.beginTransaction()
       const [domains] = await connection.query<(RowDataPacket & { id: number; name: string; status: string })[]>("SELECT d.id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.status='available' AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [request.body?.domainId]); const domain = domains[0]
       if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')

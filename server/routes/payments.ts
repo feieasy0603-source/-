@@ -1,11 +1,18 @@
 import { Router as createRouter, type Request } from 'express'
 import type { Pool, RowDataPacket } from 'mysql2/promise'
 import { ApiError } from '../errors.js'
+import { paymentMethods } from '../order-integrity.js'
 import { AlipayProvider, verifyAndApplyAlipayCallback } from '../payment/alipay.js'
 import { MySqlPaymentRepository } from '../payment/mysql.js'
 
 type PortalRequest = Request & { customerId?: number }
 function owner(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
+
+export function portalCapabilityRoutes(alipayAvailable: boolean) {
+  const router = createRouter()
+  router.get('/capabilities', (_request, response) => response.json({ paymentMethods: paymentMethods(alipayAvailable) }))
+  return router
+}
 
 export function portalPaymentRoutes(db: Pool | null, provider: AlipayProvider | null) {
   const router = createRouter()

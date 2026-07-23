@@ -10,7 +10,7 @@ import { platformRoutes } from './routes/platform.js'
 import { portalDomainRoutes } from './routes/portal-domains.js'
 import { adminGrantRoutes, portalGrantRoutes } from './routes/grants.js'
 import { AlipayProvider } from './payment/alipay.js'
-import { publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
+import { portalCapabilityRoutes, publicPaymentRoutes, portalPaymentRoutes } from './routes/payments.js'
 import { enqueueNotification } from './notifications/mailer.js'
 import { AliyunDnsProvider } from './aliyun-provider.js'
 import { CredentialVault } from './credential-vault.js'
@@ -54,9 +54,10 @@ export function createApp(options: AppOptions): Express {
   const baseUrl = (config.publicBaseUrl ?? `http://127.0.0.1:${config.port}`).replace(/\/$/, '')
   const alipay = config.alipayAppId && config.alipayPrivateKey && config.alipayPublicKey ? new AlipayProvider({ appId: config.alipayAppId, privateKey: config.alipayPrivateKey, alipayPublicKey: config.alipayPublicKey, gateway: config.alipayGateway ?? 'https://openapi.alipay.com/gateway.do', notifyUrl: `${baseUrl}/api/payments/alipay/callback`, returnUrl: `${baseUrl}/portal.html` }) : null
   app.use('/api/payments', publicPaymentRoutes(options.db, alipay))
+  app.use('/api/portal', requireUser(options.db, config.sessionSecret), portalCapabilityRoutes(Boolean(alipay)))
   app.use('/api/portal/payments', requireUser(options.db, config.sessionSecret), portalPaymentRoutes(options.db, alipay))
-  app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, providerResolver))
-  app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, providerResolver))
+  app.use('/api/portal/domains', requireUser(options.db, config.sessionSecret), portalDomainRoutes(options.db, providerResolver, { alipayAvailable: Boolean(alipay) }))
+  app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, providerResolver, { alipayAvailable: Boolean(alipay) }))
   app.use('/api/domain-sources/aliyun', requireAdmin(options.db, config.sessionSecret), domainSourceRoutes({ db: options.db, repository: aliyunAccounts, vault, providerFactory: aliyunProviderFactory, providers: providerResolver }))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), platformRoutes(options.db))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminGrantRoutes(options.db))
