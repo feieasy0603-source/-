@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Pool } from 'mysql2/promise'
+import { runMaintenanceJobs } from './jobs.js'
 import { releaseExpiredReservations } from './order-integrity.js'
 
 describe('expired order reservations', () => {
@@ -39,5 +40,28 @@ describe('expired order reservations', () => {
     expect(await releaseExpiredReservations(db)).toBe(0)
     expect(queries[0]).toContain("status IN ('pending','review')")
     expect(queries.some(sql => sql.startsWith('UPDATE orders'))).toBe(false)
+  })
+})
+
+describe('maintenance subscription policy', () => {
+  it('uses a 30 day expiring window', async () => {
+    const queries: string[] = []
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit: vi.fn(async () => undefined),
+      rollback: vi.fn(async () => undefined),
+      release: vi.fn(),
+      query: vi.fn(async () => [[], []]),
+    }
+    const db = {
+      getConnection: vi.fn(async () => connection),
+      query: vi.fn(async (sql: string) => { queries.push(sql); return [[], []] }),
+    } as unknown as Pool
+
+    await runMaintenanceJobs(db)
+
+    const subscriptionUpdate = queries.find(sql => sql.startsWith('UPDATE subscriptions SET status='))
+    expect(subscriptionUpdate).toContain('INTERVAL 30 DAY')
+    expect(subscriptionUpdate).not.toContain('INTERVAL 7 DAY')
   })
 })

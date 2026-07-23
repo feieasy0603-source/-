@@ -564,9 +564,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
 
       await runMaintenanceJobs(pool)
       const [renewals] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT public_id FROM orders WHERE renewal_of=? AND source='renewal'", [originalOrders.insertId])
-      const rejected = await first.post(`/api/portal/domains/orders/${renewals[0].public_id}/offline-proof`).send({ proof: 'conflicting legacy renewal' })
-      expect(rejected.status).toBe(409)
-      expect(rejected.body.error.code).toBe('LEGACY_ROOT_OWNERSHIP_CONFLICT')
+      expect(renewals).toEqual([])
       const [grants] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-legacy-conflict'])
       expect(grants).toEqual([])
     } finally {
@@ -575,6 +573,74 @@ describe.sequential('MySQL-backed portal workflow', () => {
       await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict')")
       await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-conflict')")
       await pool.query("DELETE FROM domains WHERE public_id='domain-legacy-conflict'")
+    }
+  })
+
+  it('reports dashboard metrics from persisted payments, subscriptions, and domain errors', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>('SELECT id FROM customers ORDER BY id LIMIT 1')
+    const [domainThree] = await pool.query<(mysql.RowDataPacket & { status: string; error_source: string | null })[]>('SELECT status, error_source FROM domains WHERE public_id=?', ['domain-3'])
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-dashboard-active',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-dashboard-active','dashboard-active.test','available'), ('domain-dashboard-expired',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-dashboard-expired','dashboard-expired.test','available')")
+
+    try {
+      const [activeOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-dashboard-active', 'DNSDASHACTIVE', ?, (SELECT id FROM domains WHERE public_id='domain-dashboard-active'), 'dashboard-active.test', 'subdomain', 'monthly', 71, 'admin', 'active', 'offline', 'paid')", [customers[0].id])
+      const [expiredOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-dashboard-expired', 'DNSDASHEXPIRED', ?, (SELECT id FROM domains WHERE public_id='domain-dashboard-expired'), 'dashboard-expired.test', 'subdomain', 'monthly', 83, 'admin', 'active', 'offline', 'paid')", [customers[0].id])
+      const [activeSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-dashboard-active', ?, ?, (SELECT id FROM domains WHERE public_id='domain-dashboard-active'), 'dashboard-active.test', 'subdomain', 'monthly', 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 20 DAY), FALSE)", [activeOrder.insertId, customers[0].id])
+      const [expiredSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-dashboard-expired', ?, ?, (SELECT id FROM domains WHERE public_id='domain-dashboard-expired'), 'dashboard-expired.test', 'subdomain', 'monthly', 'expired', UTC_DATE(), DATE_SUB(UTC_DATE(), INTERVAL 1 DAY), FALSE)", [expiredOrder.insertId, customers[0].id])
+      await pool.query("UPDATE domains SET status='assigned', customer_id=?, subscription_id=? WHERE public_id='domain-dashboard-active'", [customers[0].id, activeSubscription.insertId])
+      await pool.query("UPDATE domains SET status='assigned', customer_id=?, subscription_id=? WHERE public_id='domain-dashboard-expired'", [customers[0].id, expiredSubscription.insertId])
+      await pool.query("INSERT INTO payment_transactions (public_id, order_id, provider, provider_trade_no, status, amount, raw_payload, paid_at) VALUES ('payment-dashboard-active', ?, 'offline', 'offline-dashboard-active', 'success', 71, '{}', UTC_TIMESTAMP(6)), ('payment-dashboard-expired', ?, 'offline', 'offline-dashboard-expired', 'success', 83, '{}', UTC_TIMESTAMP(6))", [activeOrder.insertId, expiredOrder.insertId])
+      await pool.query("UPDATE domains SET status='error', error_source='sync' WHERE public_id='domain-3'")
+
+      const [[expected]] = await pool.query<(mysql.RowDataPacket & { review_order_count: number; active_subscription_count: number; active_domain_count: number; expiring_subscription_count: number; expired_subscription_count: number; confirmed_revenue: string })[]>("SELECT (SELECT COUNT(*) FROM orders WHERE status='review') AS review_order_count, (SELECT COUNT(*) FROM subscriptions WHERE status='active') AS active_subscription_count, (SELECT COUNT(DISTINCT domain_id) FROM subscriptions WHERE status='active') AS active_domain_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at BETWEEN UTC_DATE() AND DATE_ADD(UTC_DATE(), INTERVAL 30 DAY)) AS expiring_subscription_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at<UTC_DATE()) AS expired_subscription_count, (SELECT COALESCE(SUM(amount), 0) FROM payment_transactions WHERE status='success') AS confirmed_revenue")
+      const [errorRows] = await pool.query<(mysql.RowDataPacket & { name: string })[]>("SELECT name FROM domains WHERE status='error' ORDER BY name")
+      const dashboard = await admin.get('/api/dashboard')
+      const bootstrap = await admin.get('/api/bootstrap')
+
+      expect(dashboard.status).toBe(200)
+      expect(dashboard.body).toEqual({
+        reviewOrderCount: Number(expected.review_order_count),
+        activeSubscriptionCount: Number(expected.active_subscription_count),
+        activeDomainCount: Number(expected.active_domain_count),
+        expiringSubscriptionCount: Number(expected.expiring_subscription_count),
+        expiredSubscriptionCount: Number(expected.expired_subscription_count),
+        confirmedRevenue: Number(expected.confirmed_revenue),
+        errorDomains: errorRows.map(row => row.name),
+      })
+      expect(bootstrap.body.dashboard).toEqual(dashboard.body)
+    } finally {
+      await pool.query("UPDATE domains SET status=?, error_source=? WHERE public_id='domain-3'", [domainThree[0].status, domainThree[0].error_source])
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-dashboard-active','domain-dashboard-expired')))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-dashboard-active','domain-dashboard-expired'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-dashboard-active','domain-dashboard-expired'))")
+      await pool.query("DELETE FROM domains WHERE public_id IN ('domain-dashboard-active','domain-dashboard-expired')")
+    }
+  })
+
+  it('does not create renewals for subscriptions whose live resource belongs to another customer', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number; email: string })[]>("SELECT c.id, u.email FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email IN ('first@example.com','second@example.com') ORDER BY u.email")
+    const firstCustomer = customers.find(customer => customer.email === 'first@example.com')!
+    const secondCustomer = customers.find(customer => customer.email === 'second@example.com')!
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-renewal-sub-conflict',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-renewal-sub-conflict','renewal-sub-conflict.test','available'), ('domain-renewal-root-conflict',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-renewal-root-conflict','renewal-root-conflict.test','assigned')")
+
+    try {
+      const [subOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-renewal-sub-conflict', 'DNSRENEWSUBCONFLICT', ?, (SELECT id FROM domains WHERE public_id='domain-renewal-sub-conflict'), 'orphan.renewal-sub-conflict.test', 'subdomain', 'monthly', 6, 'admin', 'active', 'offline', 'paid')", [firstCustomer.id])
+      const [rootOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-renewal-root-conflict', 'DNSRENEWROOTCONFLICT', ?, (SELECT id FROM domains WHERE public_id='domain-renewal-root-conflict'), 'renewal-root-conflict.test', 'root', 'monthly', 29, 'admin', 'active', 'offline', 'paid')", [firstCustomer.id])
+      const [subSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-renewal-sub-conflict', ?, ?, (SELECT id FROM domains WHERE public_id='domain-renewal-sub-conflict'), 'orphan.renewal-sub-conflict.test', 'subdomain', 'monthly', 'expiring', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 1 DAY), TRUE)", [subOrder.insertId, firstCustomer.id])
+      const [rootSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-renewal-root-conflict', ?, ?, (SELECT id FROM domains WHERE public_id='domain-renewal-root-conflict'), 'renewal-root-conflict.test', 'root', 'monthly', 'expiring', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 1 DAY), TRUE)", [rootOrder.insertId, firstCustomer.id])
+      await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status, order_id, subscription_id) VALUES ('namespace-renewal-sub-conflict', (SELECT id FROM domains WHERE public_id='domain-renewal-sub-conflict'), ?, 'orphan', 'orphan.renewal-sub-conflict.test', 'active', ?, ?)", [secondCustomer.id, subOrder.insertId, subSubscription.insertId])
+      await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, status, use_case, contact, cycle, payment_method) VALUES ('grant-renewal-root-conflict', (SELECT id FROM domains WHERE public_id='domain-renewal-root-conflict'), ?, 'active', 'conflicting ownership', 'second@example.com', 'monthly', 'offline')", [secondCustomer.id])
+      await pool.query("UPDATE domains SET customer_id=?, subscription_id=? WHERE public_id='domain-renewal-root-conflict'", [firstCustomer.id, rootSubscription.insertId])
+
+      await runMaintenanceJobs(pool)
+      const [renewals] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM orders WHERE source='renewal' AND domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict'))")
+      expect(renewals).toEqual([])
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict')))")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-renewal-sub-conflict')")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict'))")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-renewal-root-conflict')")
+      await pool.query("DELETE FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict')")
     }
   })
 
