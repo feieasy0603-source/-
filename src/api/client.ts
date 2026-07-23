@@ -32,7 +32,6 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     syncAliyunAccount: (id: string) => request<{ synced: number; missing: number; conflicts: number }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
     removeDomainAsset: (domainId: string) => request<void>(`/api/domains/${encodeURIComponent(domainId)}`, { method: 'DELETE' }),
     createAdminOrder,
-    createOrder: createAdminOrder,
     cancelOrder: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { method: 'POST' }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
     confirmPayment: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/payment-confirm`, { method: 'POST' }),

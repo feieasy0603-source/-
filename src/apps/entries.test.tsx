@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { DomainAsset, PlatformState, PortalOrder } from '../domain/types'
-import { saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
+import { AdminOrderModal, AdminOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
+import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
 import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh } from '../pages/admin/accountSelection'
@@ -71,6 +72,28 @@ describe('separate application entries', () => {
 
     expect(saleableDomains(state.domains).map(domain => domain.id)).toEqual(['saleable'])
     expect(selectedSaleableDomainId(state.domains, 'disabled')).toBe('saleable')
+  })
+
+  it('renders server-owned order actions and dashboard tasks', () => {
+    const state = createDemoState()
+    const orders = [
+      { ...state.orders.find(order => order.status === 'review')!, id: 'review-order' },
+      { ...state.orders.find(order => order.status === 'pending')!, id: 'pending-order' },
+    ]
+    const orderHtml = renderToStaticMarkup(<AdminOrders state={{ ...state, orders }} onCreate={async () => undefined} onConfirm={async () => undefined} onCancel={async () => undefined} />)
+    const createHtml = renderToStaticMarkup(<AdminOrderModal state={state} onClose={() => undefined} onCreate={async () => undefined} />)
+    const dashboardHtml = renderToStaticMarkup(<AdminDashboard state={{ ...state, dashboard: { ...state.dashboard, reviewOrderCount: 2, activeSubscriptionCount: 5, activeDomainCount: 9, expiringSubscriptionCount: 3, expiredSubscriptionCount: 1, errorDomains: ['sync.example'] } }} onNavigate={() => undefined} />)
+
+    expect(dashboardTaskCount({ reviewOrderCount: 2, expiringSubscriptionCount: 3, expiredSubscriptionCount: 1, errorDomains: ['sync.example'] })).toBe(7)
+    expect(orderHtml).toContain('确认收款')
+    expect(orderHtml.match(/取消订单/g)).toHaveLength(2)
+    expect(createHtml).not.toContain('服务名称')
+    expect(dashboardHtml).toContain('sync.example')
+    expect(dashboardHtml).toContain('<strong>9</strong>活跃域名')
+    expect(dashboardHtml).toContain('<strong>5</strong>活跃服务')
+    expect(dashboardHtml).toContain('<strong>1</strong>同步异常')
+    expect(dashboardHtml).not.toContain('cloudnote.cn')
+    expect(dashboardHtml).not.toContain('演示订单口径')
   })
 
   it('renders domain-pool and Aliyun-account tabs with password-only credential fields', () => {
