@@ -41,7 +41,6 @@ export function domainRemovalReason(state: PlatformState, domain: DomainAsset): 
   if (!removableLocalSource(domain)) return '仅阿里云导入域名或已停用的旧手动域名可以移出域名池'
   if (state.orders.some(order => order.domainId === domain.id)) return '域名仍有关联订单'
   if (state.subscriptions.some(subscription => subscription.domainId === domain.id)) return '域名仍有关联订阅'
-  if (domain.recordCount || state.records.some(record => record.domainId === domain.id)) return '域名仍有关联解析记录'
   return undefined
 }
 

@@ -10,13 +10,13 @@ interface LockedDomain extends RowDataPacket {
 }
 interface Dependencies extends RowDataPacket {
   has_orders: number; has_subscriptions: number; has_namespaces: number
-  has_grants: number; has_requests: number; has_records: number
+  has_grants: number; has_requests: number
 }
 
 const blockers: Array<[keyof Dependencies, string]> = [
   ['has_orders', '订单'], ['has_subscriptions', '订阅'],
   ['has_namespaces', '二级域名'], ['has_grants', '主域名授权'],
-  ['has_requests', 'DNS 申请'], ['has_records', '解析记录'],
+  ['has_requests', 'DNS 申请'],
 ]
 
 function removableSource(provider: string, status: string) {
@@ -28,8 +28,7 @@ const dependencySql = `
          EXISTS(SELECT 1 FROM subscriptions WHERE domain_id=?) AS has_subscriptions,
          EXISTS(SELECT 1 FROM domain_namespaces WHERE domain_id=?) AS has_namespaces,
          EXISTS(SELECT 1 FROM root_domain_grants WHERE domain_id=?) AS has_grants,
-         EXISTS(SELECT 1 FROM dns_change_requests WHERE domain_id=?) AS has_requests,
-         EXISTS(SELECT 1 FROM dns_records WHERE domain_id=?) AS has_records`
+         EXISTS(SELECT 1 FROM dns_change_requests WHERE domain_id=?) AS has_requests`
 
 async function removeOnConnection(connection: PoolConnection, publicId: string, sourceId: number, actorId: number | null) {
   await connection.beginTransaction()
@@ -43,7 +42,7 @@ async function removeOnConnection(connection: PoolConnection, publicId: string, 
     if (domain.source_id !== sourceId) throw new ApiError(409, 'DOMAIN_SOURCE_CHANGED', '域名来源正在变更，请稍后重试')
     if (!removableSource(domain.provider, domain.source_status)) throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名或已停用的手动域名可以移出域名池')
 
-    const [dependencies] = await connection.query<Dependencies[]>(dependencySql, [domain.id, domain.id, domain.id, domain.id, domain.id, domain.id])
+    const [dependencies] = await connection.query<Dependencies[]>(dependencySql, [domain.id, domain.id, domain.id, domain.id, domain.id])
     const blocked = blockers.find(([field]) => Boolean(dependencies[0]?.[field]))
     if (blocked) throw new ApiError(409, 'DOMAIN_IN_USE', `域名仍有关联${blocked[1]}，不能移除`)
 

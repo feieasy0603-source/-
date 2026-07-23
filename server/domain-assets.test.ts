@@ -74,7 +74,7 @@ describe('domain asset removal', () => {
   it.each([
     ['has_orders', '订单'], ['has_subscriptions', '订阅'],
     ['has_namespaces', '二级域名'], ['has_grants', '主域名授权'],
-    ['has_requests', 'DNS 申请'], ['has_records', '解析记录'],
+    ['has_requests', 'DNS 申请'],
   ] as const)('rejects a domain with %s', async (field, label) => {
     const { db, connection } = fixture({ dependencies: { [field]: 1 } })
 
@@ -82,6 +82,14 @@ describe('domain asset removal', () => {
       status: 409, code: 'DOMAIN_IN_USE', message: expect.stringContaining(label),
     })
     expect(connection.rollback).toHaveBeenCalledOnce()
+  })
+
+  it('removes a domain when only local DNS records remain', async () => {
+    const { db, connection, sql } = fixture({ dependencies: { has_records: 1 } })
+
+    await expect(removeDomainAsset(db, 'records-only', 3)).resolves.toBeUndefined()
+    expect(sql.some(statement => statement.startsWith('DELETE FROM domains'))).toBe(true)
+    expect(connection.commit).toHaveBeenCalledOnce()
   })
 
   it('removes an orphaned assignment and audits the residual values', async () => {

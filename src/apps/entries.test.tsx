@@ -124,8 +124,8 @@ describe('separate application entries', () => {
       ['stale direct subscription', state, { ...removable, subscriptionId: 'sub-1' }, undefined],
       ['order', { ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable, '订单'],
       ['subscription', { ...state, subscriptions: [{ ...state.subscriptions[0], domainId: removable.id }] }, removable, '订阅'],
-      ['domain record count', state, { ...removable, recordCount: 1 }, '解析记录'],
-      ['state record', { ...state, records: [{ ...state.records[0], domainId: removable.id }] }, removable, '解析记录'],
+      ['domain record count', state, { ...removable, recordCount: 1 }, undefined],
+      ['state record', { ...state, records: [{ ...state.records[0], domainId: removable.id }] }, removable, undefined],
     ]
 
     for (const [, candidateState, candidateDomain, reason] of cases) {
