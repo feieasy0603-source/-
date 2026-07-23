@@ -88,8 +88,8 @@ describe('separate application entries', () => {
     const cases: Array<[string, PlatformState, DomainAsset, string | undefined]> = [
       ['removable', state, removable, undefined],
       ['non-Aliyun provider', state, { ...removable, sourceProvider: 'manual' }, '阿里云'],
-      ['direct customer', state, { ...removable, customerId: 'customer-1' }, '客户或订阅'],
-      ['direct subscription', state, { ...removable, subscriptionId: 'sub-1' }, '客户或订阅'],
+      ['stale direct customer', state, { ...removable, customerId: 'customer-1' }, undefined],
+      ['stale direct subscription', state, { ...removable, subscriptionId: 'sub-1' }, undefined],
       ['order', { ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable, '订单'],
       ['subscription', { ...state, subscriptions: [{ ...state.subscriptions[0], domainId: removable.id }] }, removable, '订阅'],
       ['domain record count', state, { ...removable, recordCount: 1 }, '解析记录'],
@@ -142,7 +142,7 @@ describe('separate application entries', () => {
   it('exposes a disabled domain removal reason in the accessible name', () => {
     const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
 
-    expect(html).toContain('无法移出 nimbus.cn：域名仍有关联客户或订阅')
+    expect(html).toContain('无法移出 nimbus.cn：域名仍有关联订单')
   })
 
   it('filters and selects only eligible choices on the current 25-row import page', () => {
@@ -169,7 +169,7 @@ describe('separate application entries', () => {
 
   it('allows removal of an unreferenced disabled legacy asset', () => {
     const state = createDemoState()
-    const legacy = { ...state.domains[0], id: 'legacy', sourceProvider: 'manual' as const, sourceStatus: 'disabled' as const, customerId: undefined, subscriptionId: undefined, recordCount: 0 }
+    const legacy = { ...state.domains[0], id: 'legacy', sourceProvider: 'manual' as const, sourceStatus: 'disabled' as const, customerId: 'customer-1', subscriptionId: 'sub-1', recordCount: 0 }
 
     expect(domainRemovalReason({ ...state, orders: [], subscriptions: [], records: [] }, legacy)).toBeUndefined()
   })

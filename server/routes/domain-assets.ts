@@ -42,13 +42,15 @@ async function removeOnConnection(connection: PoolConnection, publicId: string, 
     if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '域名不存在')
     if (domain.source_id !== sourceId) throw new ApiError(409, 'DOMAIN_SOURCE_CHANGED', '域名来源正在变更，请稍后重试')
     if (!removableSource(domain.provider, domain.source_status)) throw new ApiError(409, 'DOMAIN_NOT_REMOVABLE', '仅阿里云导入域名或已停用的手动域名可以移出域名池')
-    if (domain.customer_id || domain.subscription_id) throw new ApiError(409, 'DOMAIN_IN_USE', '域名仍有关联客户或订阅，不能移除')
 
     const [dependencies] = await connection.query<Dependencies[]>(dependencySql, [domain.id, domain.id, domain.id, domain.id, domain.id, domain.id])
     const blocked = blockers.find(([field]) => Boolean(dependencies[0]?.[field]))
     if (blocked) throw new ApiError(409, 'DOMAIN_IN_USE', `域名仍有关联${blocked[1]}，不能移除`)
 
-    await connection.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'domain.removed', 'domain', ?, ?)", [actorId, publicId, JSON.stringify({ name: domain.name, sourceId })])
+    const orphanedAssignment = domain.customer_id || domain.subscription_id
+      ? { customerId: domain.customer_id, subscriptionId: domain.subscription_id }
+      : undefined
+    await connection.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'domain.removed', 'domain', ?, ?)", [actorId, publicId, JSON.stringify({ name: domain.name, sourceId, orphanedAssignment })])
     const [deleted] = await connection.query<ResultSetHeader>('DELETE FROM domains WHERE id=?', [domain.id])
     if (deleted.affectedRows !== 1) throw new ApiError(409, 'DOMAIN_CHANGED', '域名已发生变化，请重试')
     await connection.commit()
