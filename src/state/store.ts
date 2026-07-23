@@ -78,7 +78,19 @@ export function loadState(storage: StorageLike = window.localStorage): PlatformS
     const raw = storage.getItem(storageKey)
     if (!raw) return createDemoState()
     const parsed = JSON.parse(raw) as PlatformState
-    if (!Array.isArray(parsed.domains) || !Array.isArray(parsed.orders)) throw new Error('invalid state')
+    const dashboard = parsed.dashboard
+    if (
+      !Array.isArray(parsed.domains)
+      || !Array.isArray(parsed.orders)
+      || !dashboard
+      || !Array.isArray(dashboard.errorDomains)
+      || !Number.isFinite(dashboard.reviewOrderCount)
+      || !Number.isFinite(dashboard.activeSubscriptionCount)
+      || !Number.isFinite(dashboard.activeDomainCount)
+      || !Number.isFinite(dashboard.expiringSubscriptionCount)
+      || !Number.isFinite(dashboard.expiredSubscriptionCount)
+      || !Number.isFinite(dashboard.confirmedRevenue)
+    ) throw new Error('invalid state')
     return parsed
   } catch {
     return createDemoState()

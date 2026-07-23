@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { DomainAsset, PlatformState, PortalOrder } from '../domain/types'
-import { AdminOrderModal, AdminOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
+import { AdminOrderModal, AdminOrders, matchingOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
 import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
@@ -72,6 +72,13 @@ describe('separate application entries', () => {
 
     expect(saleableDomains(state.domains).map(domain => domain.id)).toEqual(['saleable'])
     expect(selectedSaleableDomainId(state.domains, 'disabled')).toBe('saleable')
+  })
+
+  it('finds an order by its purchased subdomain', () => {
+    const state = createDemoState()
+    const order = { ...state.orders[0], serviceName: 'new-service.example.com' }
+
+    expect(matchingOrders({ ...state, orders: [order] }, 'new-service', 'all')).toEqual([order])
   })
 
   it('renders server-owned order actions and dashboard tasks', () => {

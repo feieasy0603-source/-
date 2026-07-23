@@ -12,6 +12,16 @@ export function selectedSaleableDomainId(domains: DomainAsset[], currentId: stri
   return available.some(domain => domain.id === currentId) ? currentId : available[0]?.id ?? ''
 }
 
+export function matchingOrders(state: Pick<PlatformState, 'orders' | 'customers' | 'domains'>, query: string, filter: string) {
+  const normalizedQuery = query.toLowerCase()
+  return state.orders.filter(order => {
+    const customer = state.customers.find(item => item.id === order.customerId)
+    const domain = state.domains.find(item => item.id === order.domainId)
+    const searchText = `${order.number}${customer?.company ?? ''}${domain?.name ?? ''}${order.serviceName}`.toLowerCase()
+    return (filter === 'all' || order.status === filter) && searchText.includes(normalizedQuery)
+  })
+}
+
 export function AdminOrderModal({ state, onClose, onCreate }: { state: PlatformState; onClose: () => void; onCreate: (input: AdminOrderInput) => Promise<void> }) {
   const [customerId, setCustomerId] = useState(state.customers[0]?.id ?? '')
   const availableDomains = saleableDomains(state.domains)
@@ -61,10 +71,7 @@ export function AdminOrders({ state, onConfirm, onCancel, onCreate }: { state: P
   const [actionError, setActionError] = useState('')
   const customer = (id: string) => state.customers.find(item => item.id === id)
   const domain = (id: string) => state.domains.find(item => item.id === id)
-  const rows = useMemo(() => state.orders.filter(order => {
-    const searchText = `${order.number}${customer(order.customerId)?.company}${domain(order.domainId)?.name}`.toLowerCase()
-    return (filter === 'all' || order.status === filter) && searchText.includes(query.toLowerCase())
-  }), [state.orders, state.customers, state.domains, query, filter])
+  const rows = useMemo(() => matchingOrders(state, query, filter), [state, query, filter])
 
   async function runAction(action: 'confirm' | 'cancel', order: Order, work: (orderId: string) => Promise<void>, close: () => void) {
     setBusyAction(action)

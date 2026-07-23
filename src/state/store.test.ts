@@ -30,4 +30,11 @@ describe('platform state transitions', () => {
     const storage = { getItem: () => '{broken', setItem: () => undefined }
     expect(loadState(storage).domains.length).toBeGreaterThan(0)
   })
+
+  it('falls back to demo state when persisted data predates dashboard metrics', () => {
+    const { dashboard: _dashboard, ...legacyState } = createDemoState()
+    const storage = { getItem: () => JSON.stringify(legacyState), setItem: () => undefined }
+
+    expect(loadState(storage).dashboard).toEqual(createDemoState().dashboard)
+  })
 })
