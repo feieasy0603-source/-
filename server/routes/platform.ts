@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { Router as createRouter } from 'express'
-import type { Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
+import type { Pool, RowDataPacket } from 'mysql2/promise'
 import { ApiError } from '../errors.js'
+import { createAdminOrder } from '../order-integrity.js'
 import { loadPlatformState } from '../platform-data.js'
 import { activatePaidOrder, type PayableOrder } from '../payment/orders.js'
 
@@ -26,19 +27,12 @@ export function platformRoutes(db: Pool | null) {
   router.get('/orders', async (_request, response, next) => { try { response.json((await loadPlatformState(requireDb())).orders) } catch (error) { next(error) } })
   router.post('/orders', async (request, response, next) => {
     const database = requireDb()
-    const { customerId, domainId, serviceName, plan, cycle, amount, source = 'admin' } = request.body ?? {}
-    const numericAmount = nonNegativeNumber(amount)
-    if (!customerId || !domainId || !serviceName || !['root', 'subdomain'].includes(plan) || !['monthly', 'yearly'].includes(cycle) || numericAmount === null) return next(new ApiError(400, 'INVALID_INPUT', '订单信息不完整'))
+    const { customerId, domainId, plan, cycle, prefix, amount } = request.body ?? {}
+    if (amount !== undefined && nonNegativeNumber(amount) === null) return next(new ApiError(400, 'INVALID_INPUT', '成交价无效'))
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
-      const [customers] = await connection.query<(RowDataPacket & { id: number })[]>('SELECT id FROM customers WHERE public_id = ? LIMIT 1 FOR UPDATE', [customerId])
-      const [domains] = await connection.query<(RowDataPacket & { id: number })[]>("SELECT d.id FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.status='available' AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [domainId])
-      if (!customers[0] || !domains[0]) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '客户或域名不存在')
-      const publicId = `order-${randomUUID()}`
-      const number = `DNS${Date.now()}`
-      await connection.query('INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [publicId, number, customers[0].id, domains[0].id, serviceName, plan, cycle, numericAmount, source, 'pending'])
-      await connection.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['order', '新订单已创建', number])
+      await createAdminOrder(connection, { customerPublicId: String(customerId ?? ''), domainPublicId: String(domainId ?? ''), plan, cycle, prefix, amount, adminId: (request as typeof request & { adminId?: number }).adminId ?? null })
       await connection.commit()
       response.status(201).json(await loadPlatformState(database))
     } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }

@@ -1,10 +1,11 @@
-import { randomInt, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { Router as createRouter, type Request } from 'express'
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import { compensateCreate, compensateDelete, compensateUpdate } from '../dns-change.js'
 import { dnsCreateLockId, dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transaction.js'
 import { ApiError } from '../errors.js'
 import { mapNamespaceHost, NamespaceRuleError, normalizeNamespace } from '../namespace-rules.js'
+import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 
@@ -17,7 +18,6 @@ interface PortalDomainRow extends RowDataPacket { id: string; name: string; stat
 function customerId(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
 function routeParam(value: string | string[]): string { const result = Array.isArray(value) ? value[0] : value; if (!result) throw new ApiError(400, 'INVALID_ROUTE_PARAMETER', '路由参数无效'); return result }
 function prefix(value: unknown): string { try { return normalizeNamespace(String(value ?? '')) } catch (error) { if (error instanceof NamespaceRuleError) throw new ApiError(400, error.code, error.message); throw error } }
-function publicOrderNumber(): string { return `DNS${Date.now()}${String(randomInt(0, 10_000)).padStart(4, '0')}` }
 
 export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolver) {
   const router = createRouter()
@@ -39,29 +39,12 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
   router.post('/orders', async (request: PortalRequest, response, next) => {
     const database = requireDb(); const connection = await database.getConnection()
     try {
-      const normalized = prefix(request.body?.prefix); const cycle = String(request.body?.cycle ?? 'monthly'); const paymentMethod = String(request.body?.paymentMethod ?? 'alipay')
-      if (!['monthly', 'yearly'].includes(cycle) || !['alipay', 'offline'].includes(paymentMethod)) throw new ApiError(400, 'INVALID_INPUT', '订阅周期或付款方式无效')
       await connection.beginTransaction()
-      const [domains] = await connection.query<DomainRow[]>("SELECT d.id, d.public_id, d.remote_id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [request.body?.domainId])
-      const domain = domains[0]; if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
-      const [grants] = await connection.query<RowDataPacket[]>("SELECT id FROM root_domain_grants WHERE domain_id=? AND status IN ('requested','approved','active','suspended') LIMIT 1 FOR UPDATE", [domain.id])
-      if (domain.status !== 'available' || grants[0]) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')
-      const [plans] = await connection.query<(RowDataPacket & { monthly_price: string; yearly_price: string })[]>('SELECT monthly_price, yearly_price FROM plans WHERE kind=\'subdomain\' LIMIT 1')
-      if (!plans[0]) throw new ApiError(500, 'PLAN_NOT_FOUND', '二级域名套餐未配置')
-      const [existingRows] = await connection.query<(RowDataPacket & { id: number; status: string; reserved_until: Date | null })[]>('SELECT id, status, reserved_until FROM domain_namespaces WHERE domain_id=? AND normalized_prefix=? LIMIT 1 FOR UPDATE', [domain.id, normalized])
-      const existing = existingRows[0]
-      if (existing && existing.status !== 'released' && !(existing.status === 'reserved' && existing.reserved_until && new Date(existing.reserved_until).getTime() <= Date.now())) throw new ApiError(409, 'NAMESPACE_OCCUPIED', '该二级域名已被占用')
-      const namespacePublicId = `namespace-${randomUUID()}`; let namespaceId: number
-      if (existing) { namespaceId = existing.id; await connection.query("UPDATE domain_namespaces SET public_id=?, customer_id=?, fqdn=?, status='reserved', reserved_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE), order_id=NULL, subscription_id=NULL WHERE id=?", [namespacePublicId, customerId(request), `${normalized}.${domain.name}`, namespaceId]) }
-      else { const [created] = await connection.query<ResultSetHeader>("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status, reserved_until) VALUES (?, ?, ?, ?, ?, 'reserved', DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE))", [namespacePublicId, domain.id, customerId(request), normalized, `${normalized}.${domain.name}`]); namespaceId = created.insertId }
-      const orderPublicId = `order-${randomUUID()}`; const number = publicOrderNumber(); const amount = cycle === 'yearly' ? plans[0].yearly_price : plans[0].monthly_price
-      const [order] = await connection.query<ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, namespace_id, service_name, plan_kind, cycle, amount, source, status, reservation_expires_at, payment_method, payment_status) VALUES (?, ?, ?, ?, ?, ?, 'subdomain', ?, ?, 'customer', 'pending', DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE), ?, 'unpaid')", [orderPublicId, number, customerId(request), domain.id, namespaceId, `${normalized}.${domain.name}`, cycle, amount, paymentMethod])
-      await connection.query('UPDATE domain_namespaces SET order_id=? WHERE id=?', [order.insertId, namespaceId])
-      await connection.query('INSERT INTO activities (type, title, detail) VALUES (\'order\', \'二级域名已锁定\', ?)', [`${number} · ${normalized}.${domain.name}`])
+      const order = await createCustomerSubdomainOrder(connection, { customerId: customerId(request), domainPublicId: String(request.body?.domainId ?? ''), prefix: request.body?.prefix, cycle: request.body?.cycle ?? 'monthly', paymentMethod: request.body?.paymentMethod ?? 'alipay' })
       const [users] = await connection.query<(RowDataPacket & { id: number; email: string })[]>('SELECT id, email FROM users WHERE customer_id=? LIMIT 1', [customerId(request)])
-      if (users[0]) await connection.query("INSERT INTO notifications (public_id, user_id, email, template, payload) VALUES (?, ?, ?, 'order_created', ?)", [`notification-${randomUUID()}`, users[0].id, users[0].email, JSON.stringify({ orderNumber: number, serviceName: `${normalized}.${domain.name}`, amount: Number(amount) })])
+      if (users[0]) await connection.query("INSERT INTO notifications (public_id, user_id, email, template, payload) VALUES (?, ?, ?, 'order_created', ?)", [`notification-${randomUUID()}`, users[0].id, users[0].email, JSON.stringify({ orderNumber: order.number, serviceName: order.serviceName, amount: order.amount })])
       await connection.commit()
-      response.status(201).json({ order: { id: orderPublicId, number, namespaceId: namespacePublicId, serviceName: `${normalized}.${domain.name}`, cycle, amount: Number(amount), status: 'pending', paymentMethod, expiresInSeconds: 1800 } })
+      response.status(201).json({ order: { id: order.publicId, number: order.number, namespaceId: order.namespacePublicId, serviceName: order.serviceName, cycle: String(request.body?.cycle ?? 'monthly'), amount: order.amount, status: order.status, paymentMethod: order.paymentMethod, expiresInSeconds: CHECKOUT_HOLD_MINUTES * 60 } })
     } catch (error) { await connection.rollback(); if ((error as { code?: string }).code === 'ER_DUP_ENTRY') next(new ApiError(409, 'NAMESPACE_OCCUPIED', '该二级域名已被占用')); else next(error) } finally { connection.release() }
   })
   router.get('/orders/mine', async (request: PortalRequest, response, next) => { try { const [rows] = await requireDb().query<(RowDataPacket & { amount: string })[]>('SELECT public_id AS id, number, service_name AS serviceName, cycle, amount, status, payment_method AS paymentMethod, payment_status AS paymentStatus, reservation_expires_at AS reservationExpiresAt, payment_proof AS paymentProof, created_at AS createdAt FROM orders WHERE customer_id=? ORDER BY created_at DESC', [customerId(request)]); response.json(rows.map(row => ({ ...row, amount: Number(row.amount) }))) } catch (error) { next(error) } })

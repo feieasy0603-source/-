@@ -86,7 +86,7 @@ describe('API boundary', () => {
     expect(writes).toEqual([])
   })
 
-  it('creates an administrator order from one locked eligibility transaction', async () => {
+  it('derives an administrator subdomain order inside one locked reservation transaction', async () => {
     const queries: string[] = []
     const connection = {
       beginTransaction: vi.fn(async () => undefined),
@@ -95,8 +95,12 @@ describe('API boundary', () => {
       release: vi.fn(),
       query: vi.fn(async (sql: string) => {
         queries.push(sql)
-        if (sql.includes('FROM customers')) return [[{ id: 4 }], []]
-        if (sql.includes('FROM domains d')) return [[{ id: 7 }], []]
+        if (sql.includes('FROM customers')) return [[{ id: 4, status: 'active' }], []]
+        if (sql.includes('FROM domains d')) return [[{ id: 7, name: 'example.com', status: 'available', provider: 'aliyun', source_status: 'connected' }], []]
+        if (sql.includes('FROM plans')) return [[{ monthly_price: '6', yearly_price: '60' }], []]
+        if (sql.includes('FROM root_domain_grants') || sql.includes('FROM domain_namespaces')) return [[], []]
+        if (sql.startsWith('INSERT INTO domain_namespaces')) return [{ insertId: 8 }, []]
+        if (sql.startsWith('INSERT INTO orders')) return [{ insertId: 9 }, []]
         return [{ affectedRows: 1 }, []]
       }),
     }
@@ -111,15 +115,56 @@ describe('API boundary', () => {
     const response = await request(createApp({ db, dnsProvider: {} as DnsProvider }))
       .post('/api/orders')
       .set('Cookie', 'chengyu_session=admin-token')
-      .send({ customerId: 'customer-1', domainId: 'domain-1', serviceName: 'example.com', plan: 'root', cycle: 'yearly', amount: 299 })
+      .send({ customerId: 'customer-1', domainId: 'domain-1', plan: 'subdomain', prefix: 'ops', cycle: 'yearly', amount: 299, serviceName: 'ignored.invalid', source: 'customer', status: 'active' })
 
     expect(response.status).toBe(201)
     expect(connection.beginTransaction).toHaveBeenCalledOnce()
     expect(queries.find(sql => sql.includes('FROM domains d'))).toContain('FOR UPDATE')
-    expect(queries.some(sql => sql.startsWith('INSERT INTO orders'))).toBe(true)
+    expect(queries.findIndex(sql => sql.includes('FROM domains d'))).toBeLessThan(queries.findIndex(sql => sql.includes('FROM customers')))
+    expect(queries.findIndex(sql => sql.startsWith('INSERT INTO domain_namespaces'))).toBeLessThan(queries.findIndex(sql => sql.startsWith('INSERT INTO orders')))
+    const orderInsert = connection.query.mock.calls.find(([sql]) => String(sql).startsWith('INSERT INTO orders'))
+    expect(orderInsert?.[1]).toEqual(expect.arrayContaining(['ops.example.com', 'admin', 'review', 'offline']))
     expect(connection.commit).toHaveBeenCalledOnce()
     expect(connection.rollback).not.toHaveBeenCalled()
     expect(connection.release).toHaveBeenCalledOnce()
+  })
+
+  it('locks root-grant approval in domain, customer, then grant order', async () => {
+    const queries: string[] = []
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      commit: vi.fn(async () => undefined),
+      rollback: vi.fn(async () => undefined),
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql)
+        if (sql.includes('FROM root_domain_grants') && sql.includes('WHERE g.public_id')) return [[{ id: 9, status: 'requested', customer_id: 4, domain_id: 7, domain_name: 'example.com' }], []]
+        if (sql.includes('FROM root_domain_grants') && sql.includes('WHERE id=?') && !sql.includes('FOR UPDATE')) return [[{ domain_id: 7, customer_id: 4 }], []]
+        if (sql.includes('FROM customers')) return [[{ id: 4, email: 'customer@example.com', status: 'active' }], []]
+        if (sql.includes('FROM domains d')) return [[{ id: 7, name: 'example.com', status: 'available', provider: 'aliyun', source_status: 'connected' }], []]
+        if (sql.includes('FROM root_domain_grants') && sql.includes('FOR UPDATE')) return [[{ id: 9, customer_id: 4, status: 'requested', domain_id: 7, cycle: 'monthly', payment_method: 'offline', domain_name: 'example.com' }], []]
+        if (sql.includes('FROM domain_namespaces') || sql.includes('FROM users')) return [[], []]
+        if (sql.includes('FROM plans')) return [[{ monthly_price: '6', yearly_price: '60' }], []]
+        if (sql.startsWith('INSERT INTO orders')) return [{ insertId: 10 }, []]
+        return [{ affectedRows: 1 }, []]
+      }),
+    }
+    const db = {
+      query: vi.fn(async (sql: string) => sql.includes('FROM sessions') ? [[{ admin_id: 1 }], []] : [[], []]),
+      getConnection: vi.fn(async () => connection),
+    } as unknown as Pool
+
+    const response = await request(createApp({ db, dnsProvider: {} as DnsProvider }))
+      .patch('/api/root-grants/grant-1')
+      .set('Cookie', 'chengyu_session=admin-token')
+      .send({ action: 'approve' })
+
+    expect(response.status).toBe(200)
+    const customerLock = queries.findIndex(sql => sql.includes('FROM customers') && sql.includes('FOR UPDATE'))
+    const domainLock = queries.findIndex(sql => sql.includes('FROM domains d') && sql.includes('FOR UPDATE'))
+    const grantLock = queries.findIndex(sql => sql.includes('FROM root_domain_grants') && sql.includes('FOR UPDATE'))
+    expect(domainLock).toBeLessThan(customerLock)
+    expect(customerLock).toBeLessThan(grantLock)
   })
 
   it('rolls back all local writes before compensating a failed admin DNS create', async () => {
