@@ -46,6 +46,7 @@ export interface AliyunAccount {
   name: string
   status: 'connected' | 'error' | 'disabled'
   maskedAccessKeyId: string
+  dnsManagementAvailable?: boolean
   domainCount: number
   lastSyncAt?: string
   lastError?: string

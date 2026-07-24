@@ -56,23 +56,60 @@ describe('Aliyun account repository', () => {
   it('serializes masked account summaries without returning credential envelopes', async () => {
     const envelope = vault.encrypt({ accessKeyId: 'LTAI1234567890', accessKeySecret: 'secret-value' })
     const db = {
-      query: vi.fn(async () => [[{
-        id: 'source-a', name: 'Account A', status: 'connected', domain_count: 2,
-        last_sync_at: new Date('2026-07-22T08:30:00.000Z'), last_error: null,
-        key_id: envelope.keyId, ciphertext: envelope.ciphertext, iv: envelope.iv, auth_tag: envelope.authTag,
-      }], []]),
+      query: vi.fn(async () => [[
+        {
+          id: 'source-a', name: 'Account A', status: 'connected', domain_count: 2,
+          last_sync_at: new Date('2026-07-22T08:30:00.000Z'), last_error: null,
+          key_id: envelope.keyId, ciphertext: envelope.ciphertext, iv: envelope.iv, auth_tag: envelope.authTag,
+        },
+        {
+          id: 'source-unavailable', name: 'Unavailable Account', status: 'connected', domain_count: 0,
+          last_sync_at: null, last_error: null,
+          key_id: 'retired-key', ciphertext: envelope.ciphertext, iv: envelope.iv, auth_tag: envelope.authTag,
+        },
+      ], []]),
     } as unknown as Pool
 
     const accounts = await new MySqlAliyunAccountRepository(db, vault).list()
 
-    expect(accounts).toEqual([{
-      id: 'source-a', name: 'Account A', status: 'connected', maskedAccessKeyId: 'LTAI******7890',
-      domainCount: 2, lastSyncAt: '2026-07-22T08:30:00.000Z',
-    }])
+    expect(accounts).toEqual([
+      {
+        id: 'source-a', name: 'Account A', status: 'connected', maskedAccessKeyId: 'LTAI******7890',
+        dnsManagementAvailable: true, domainCount: 2, lastSyncAt: '2026-07-22T08:30:00.000Z',
+      },
+      {
+        id: 'source-unavailable', name: 'Unavailable Account', status: 'connected', maskedAccessKeyId: '凭据不可用',
+        dnsManagementAvailable: false, domainCount: 0,
+      },
+    ])
+    expect(accounts).toContainEqual(expect.objectContaining({
+      id: 'source-unavailable',
+      maskedAccessKeyId: '凭据不可用',
+      dnsManagementAvailable: false,
+    }))
     expect(JSON.stringify(accounts)).not.toContain('secret-value')
     expect(JSON.stringify(accounts)).not.toContain(envelope.ciphertext)
     expect(JSON.stringify(accounts)).not.toContain(envelope.iv)
     expect(JSON.stringify(accounts)).not.toContain(envelope.authTag)
+  })
+
+  it('reports DNS management only for non-empty decrypted credentials on summaries', async () => {
+    const envelope = vault.encrypt({ accessKeyId: '', accessKeySecret: 'secret-value' })
+    const sourceRow = {
+      id: 11, public_id: 'source-empty', provider: 'aliyun', name: 'Empty AccessKey', status: 'connected',
+      last_sync_at: null, last_error: null, key_id: envelope.keyId, ciphertext: envelope.ciphertext,
+      iv: envelope.iv, auth_tag: envelope.authTag,
+    }
+    const connection = {
+      beginTransaction: vi.fn(async () => undefined),
+      query: vi.fn(async (sql: string) => sql.includes('FROM domain_sources') ? [[sourceRow], []] : sql.includes('COUNT(*)') ? [[{ domain_count: 0 }], []] : [{ affectedRows: 1 }, []]),
+      commit: vi.fn(async () => undefined),
+      rollback: vi.fn(async () => undefined),
+    } as unknown as import('mysql2/promise').PoolConnection
+
+    const account = await new MySqlAliyunAccountRepository({} as Pool, vault).rename(connection, 11, 'Renamed', 7)
+
+    expect(account).toMatchObject({ maskedAccessKeyId: '********', dnsManagementAvailable: false })
   })
 
   it('checks only distinct stored key ids at startup', async () => {

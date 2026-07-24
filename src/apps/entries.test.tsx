@@ -5,7 +5,7 @@ import { createDemoState } from '../data/seed'
 import type { AliyunZoneChoice, DomainAsset, PlatformState, PortalOrder } from '../domain/types'
 import { AdminOrderModal, AdminOrders, matchingOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
-import { AccountEditorModal, AdminDomains, DomainRemovalModal, ImportDomainsModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, isSelectableZone, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
+import { AccountEditorModal, AdminDomains, DomainRemovalModal, ImportDomainsModal, domainRemovalCloseHandler, domainRemovalSubmitDisabled, IMPORT_PAGE_SIZE, isSelectableZone, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh, remainingSelectedZoneIds } from '../pages/admin/accountSelection'
 import { dnsEligibilityReason } from '../pages/admin/dnsEligibility'
@@ -17,6 +17,22 @@ const portalData: PortalInitialData = {
   namespaces: [],
   grants: [],
   capabilities: { paymentMethods: ['offline'] },
+}
+
+function domainProps(state = createDemoState()): Parameters<typeof AdminDomains>[0] {
+  return {
+    state,
+    accounts: [],
+    onOpenDns: () => undefined,
+    onSaveAccount: async () => undefined,
+    onTestAccount: async () => undefined,
+    onSetAccountStatus: async () => undefined,
+    onDeleteAccount: async () => undefined,
+    onSyncAccount: async () => undefined,
+    onLoadZones: async () => [],
+    onImportDomains: async () => ({ imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] }),
+    onRemoveDomain: async () => undefined,
+  }
 }
 
 describe('separate application entries', () => {
@@ -114,24 +130,11 @@ describe('separate application entries', () => {
     expect(form).not.toContain('secret-a')
   })
 
-  it('returns removal reasons for every local blocker', () => {
-    const state = createDemoState()
-    const removable = { ...state.domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
-    const cases: Array<[string, PlatformState, DomainAsset, string | undefined]> = [
-      ['removable', state, removable, undefined],
-      ['non-Aliyun provider', state, { ...removable, sourceProvider: 'manual' }, '阿里云'],
-      ['stale direct customer', state, { ...removable, customerId: 'customer-1' }, undefined],
-      ['stale direct subscription', state, { ...removable, subscriptionId: 'sub-1' }, undefined],
-      ['order', { ...state, orders: [{ ...state.orders[0], domainId: removable.id }] }, removable, '订单'],
-      ['subscription', { ...state, subscriptions: [{ ...state.subscriptions[0], domainId: removable.id }] }, removable, '订阅'],
-      ['domain record count', state, { ...removable, recordCount: 1 }, undefined],
-      ['state record', { ...state, records: [{ ...state.records[0], domainId: removable.id }] }, removable, undefined],
-    ]
+  it('allows every domain to open removal confirmation', () => {
+    const html = renderToStaticMarkup(<AdminDomains {...domainProps(createDemoState())} />)
 
-    for (const [, candidateState, candidateDomain, reason] of cases) {
-      if (reason) expect(domainRemovalReason(candidateState, candidateDomain)).toContain(reason)
-      else expect(domainRemovalReason(candidateState, candidateDomain)).toBeUndefined()
-    }
+    expect(html).not.toContain('无法移出 nimbus.cn')
+    expect(html).toContain('aria-label="移出 nimbus.cn"')
   })
 
   it('prunes a successfully removed domain and resolves after refresh failure', async () => {
@@ -147,34 +150,40 @@ describe('separate application entries', () => {
     expect(refresh).toHaveBeenCalledOnce()
   })
 
-  it('renders source-neutral local-only domain removal confirmation', () => {
-    const removable = { ...createDemoState().domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
-    const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy={false} error="" onClose={() => undefined} onConfirm={async () => undefined} />)
+  it('defaults to preserving DNS and explains disabled remote deletion', () => {
+    const html = renderToStaticMarkup(
+      <DomainRemovalModal
+        domain={createDemoState().domains[0]}
+        orderCount={1}
+        subscriptionCount={1}
+        deleteDnsAvailable={false}
+        deleteDnsReason="阿里云账号已停用"
+        busy={false}
+        error=""
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
 
-    expect(confirmation).toContain(`移出 ${removable.name}`)
-    expect(confirmation).toContain('只会从平台域名池移除；不会删除任何远端域名或线上解析记录。')
-    expect(confirmation).toContain('不会删除任何远端域名或线上解析记录')
-    expect(confirmation).not.toContain('从所属阿里云账号重新勾选导入')
-    expect(confirmation).toContain('取消')
-    expect(confirmation).toContain('确认移出')
+    expect(html).toContain('保留线上解析')
+    expect(html).toContain('阿里云账号已停用')
+    expect(html).toContain('移出并保留解析')
+    expect(html).toContain('订单')
+    expect(html).toContain('订阅')
+    expect(domainRemovalSubmitDisabled('delete', false, true, false)).toBe(true)
+    expect(domainRemovalSubmitDisabled('delete', true, true, false)).toBe(false)
   })
 
   it('prevents every modal close path while domain removal is busy', () => {
     const removable = { ...createDemoState().domains[0], id: 'removable', customerId: undefined, subscriptionId: undefined, recordCount: 0 }
     const onClose = vi.fn()
-    const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} busy error="" onClose={onClose} onConfirm={async () => undefined} />)
+    const confirmation = renderToStaticMarkup(<DomainRemovalModal domain={removable} orderCount={0} subscriptionCount={0} deleteDnsAvailable={false} deleteDnsReason="凭据不可用" busy error="" onClose={onClose} onConfirm={async () => undefined} />)
 
     domainRemovalCloseHandler(true, onClose)()
     expect(onClose).not.toHaveBeenCalled()
     domainRemovalCloseHandler(false, onClose)()
     expect(onClose).toHaveBeenCalledOnce()
-    expect(confirmation.match(/disabled=""/g)).toHaveLength(3)
-  })
-
-  it('exposes a disabled domain removal reason in the accessible name', () => {
-    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
-
-    expect(html).toContain('无法移出 nimbus.cn：域名仍有关联订单')
+    expect(confirmation.match(/disabled=""/g)).toHaveLength(4)
   })
 
   it('filters and selects only eligible choices on the current 25-row import page', () => {
@@ -208,10 +217,4 @@ describe('separate application entries', () => {
     expect(dnsEligibilityReason(legacy)).toContain('阿里云')
   })
 
-  it('allows removal of an unreferenced disabled legacy asset', () => {
-    const state = createDemoState()
-    const legacy = { ...state.domains[0], id: 'legacy', sourceProvider: 'manual' as const, sourceStatus: 'disabled' as const, customerId: 'customer-1', subscriptionId: 'sub-1', recordCount: 0 }
-
-    expect(domainRemovalReason({ ...state, orders: [], subscriptions: [], records: [] }, legacy)).toBeUndefined()
-  })
 })

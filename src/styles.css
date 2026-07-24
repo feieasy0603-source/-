@@ -209,6 +209,23 @@ td code { padding: 2px 5px; border-radius: 4px; color: oklch(0.31 0.03 172); bac
 .selected-count { color: var(--muted); font-size: 12px; }
 .selected-count strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .modal-footer-actions { display: flex; gap: 8px; }
+.removal-summary { display: flex; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.removal-summary span { display: flex; flex: 1; flex-direction: column; gap: 2px; padding: 0 12px 12px; color: var(--muted); font-size: 11px; }
+.removal-summary span:first-child { padding-left: 0; }
+.removal-summary span + span { border-left: 1px solid var(--border); }
+.removal-summary strong { color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.removal-options { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.removal-options legend { margin-bottom: 8px; color: var(--ink); font-size: 12px; font-weight: 650; }
+.removal-option, .removal-acknowledgement { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--ink); background: var(--bg); cursor: pointer; }
+.removal-option:has(input:focus-visible), .removal-acknowledgement:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; }
+.removal-option:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.removal-option:has(input:disabled) { color: var(--muted); background: var(--surface); cursor: not-allowed; }
+.removal-option input, .removal-acknowledgement input { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
+.removal-option span { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.removal-option strong { font-size: 12px; }
+.removal-option small { margin-top: 1px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.removal-acknowledgement { min-height: 44px; margin-top: 12px; border-color: color-mix(in oklch, var(--danger) 35%, var(--border)); color: oklch(0.43 0.15 25); background: var(--danger-soft); font-size: 12px; }
+.removal-acknowledgement input { accent-color: var(--danger); }
 
 .dns-workspace { overflow: hidden; }
 .dns-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 15px; border-bottom: 1px solid var(--border); }
@@ -518,6 +535,9 @@ td small { display: block; margin-top: 3px; color: var(--muted); }
   .modal__footer:has(.selected-count) { align-items: stretch; flex-direction: column; }
   .modal-footer-actions { width: 100%; }
   .modal-footer-actions .button { flex: 1; }
+  .removal-summary { margin-bottom: 14px; }
+  .removal-summary span { padding-inline: 8px; }
+  .removal-option { align-items: flex-start; }
   .purchase-form { grid-template-columns: 1fr; }
   .purchase-form > .button { grid-column: auto; width: 100%; }
   .purchase-options { align-items: stretch; flex-direction: column; gap: 15px; }

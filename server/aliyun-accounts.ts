@@ -9,6 +9,7 @@ export interface AliyunAccountSummary {
   name: string
   status: 'connected' | 'error' | 'disabled'
   maskedAccessKeyId: string
+  dnsManagementAvailable: boolean
   domainCount: number
   lastSyncAt?: string
   lastError?: string
@@ -80,13 +81,15 @@ export class MySqlAliyunAccountRepository {
       ORDER BY s.id
     `)
     return rows.map(row => {
-      const credentials = this.vault.decrypt(envelope(row))
+      let accessKeyId: string | undefined
+      try { accessKeyId = this.vault.decrypt(envelope(row)).accessKeyId } catch { accessKeyId = undefined }
       const lastSyncAt = timestamp(row.last_sync_at)
       return {
         id: row.id,
         name: row.name,
         status: row.status,
-        maskedAccessKeyId: maskAccessKeyId(credentials.accessKeyId),
+        maskedAccessKeyId: accessKeyId ? maskAccessKeyId(accessKeyId) : '凭据不可用',
+        dnsManagementAvailable: Boolean(accessKeyId && row.status === 'connected'),
         domainCount: Number(row.domain_count),
         ...(lastSyncAt ? { lastSyncAt } : {}),
         ...(row.last_error ? { lastError: row.last_error } : {}),
@@ -110,7 +113,7 @@ export class MySqlAliyunAccountRepository {
       await this.audit(connection, actorId, publicId, 'created')
       await connection.commit()
       const decrypted = this.vault.decrypt(credentials)
-      return { id: publicId, name, status: 'connected', maskedAccessKeyId: maskAccessKeyId(decrypted.accessKeyId), domainCount: 0 }
+      return { id: publicId, name, status: 'connected', maskedAccessKeyId: maskAccessKeyId(decrypted.accessKeyId), dnsManagementAvailable: true, domainCount: 0 }
     } catch (error) {
       await connection.rollback()
       throw error
@@ -203,6 +206,7 @@ export class MySqlAliyunAccountRepository {
       name: source.name,
       status: source.status,
       maskedAccessKeyId: maskAccessKeyId(credentials.accessKeyId),
+      dnsManagementAvailable: Boolean(credentials.accessKeyId && source.status === 'connected'),
       domainCount: Number(rows[0]?.domain_count ?? 0),
       ...(lastSyncAt ? { lastSyncAt } : {}),
       ...(source.last_error ? { lastError: source.last_error } : {}),
