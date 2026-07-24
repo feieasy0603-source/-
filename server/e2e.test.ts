@@ -237,6 +237,36 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect([...new Set(notifications.map(item => item.template))]).toEqual(expect.arrayContaining(['order_created', 'offline_payment_confirmed', 'payment_success', 'grant_updated', 'expiry_reminder']))
   }, 30_000)
 
+  it('hides a removed domain from inventory and new sales while preserving history', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    if (!customers[0]) {
+      expect((await first.post('/api/portal/auth/register').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(201)
+      expect((await first.post('/api/portal/auth/verify-email').send({ email: 'first@example.com', code: codes.get('first@example.com:verify_email') })).status).toBe(200)
+      expect((await first.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(200)
+      await pool.query("UPDATE domains SET source_id=(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a') WHERE public_id='domain-1'")
+      const [createdCustomers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+      const [order] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-removed-domain', 'DNSREMOVED', ?, (SELECT id FROM domains WHERE public_id='domain-1'), 'history.example.com', 'subdomain', 'monthly', 6, 'customer', 'active', 'offline', 'paid')", [createdCustomers[0].id])
+      await pool.query("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-removed-domain', ?, ?, (SELECT id FROM domains WHERE public_id='domain-1'), 'history.example.com', 'subdomain', 'monthly', 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 30 DAY), FALSE)", [order.insertId, createdCustomers[0].id])
+    }
+    expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    await pool.query("UPDATE domains SET removed_at=UTC_TIMESTAMP(6) WHERE public_id='domain-1'")
+    try {
+      const bootstrap = (await admin.get('/api/bootstrap')).body
+      expect(bootstrap.domains.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(false)
+      expect(bootstrap.orders.some((order: { domainId: string }) => order.domainId === 'domain-1')).toBe(true)
+      expect(bootstrap.subscriptions.some((subscription: { domainId: string }) => subscription.domainId === 'domain-1')).toBe(true)
+      expect((await first.get('/api/portal/domains')).body.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(false)
+
+      const staleOrder = await admin.post('/api/orders').send({
+        customerId: 'customer-1', domainId: 'domain-1', plan: 'root', cycle: 'monthly',
+      })
+      expect(staleOrder.status).toBe(404)
+      expect(staleOrder.body.error.code).toBe('DOMAIN_NOT_FOUND')
+    } finally {
+      await pool.query("UPDATE domains SET removed_at=NULL WHERE public_id='domain-1'")
+    }
+  })
+
   it('derives and reserves administrator orders without trusting client-owned fields', async () => {
     const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
     await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-admin-subdomain',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-admin-subdomain','admin-orders.test','available'), ('domain-admin-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-admin-root','admin-root.test','available')")

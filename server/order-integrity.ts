@@ -163,13 +163,13 @@ async function lockCustomerById(connection: PoolConnection, id: number): Promise
 }
 
 async function lockManagedDomain(connection: PoolConnection, publicId: string): Promise<ManagedDomainRow> {
-  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? LIMIT 1 FOR UPDATE", [publicId])
+  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [publicId])
   if (!rows[0] || rows[0].provider !== 'aliyun' || rows[0].source_status !== 'connected') throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
   return rows[0]
 }
 
 async function lockManagedDomainById(connection: PoolConnection, id: number): Promise<ManagedDomainRow> {
-  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.id=? LIMIT 1 FOR UPDATE", [id])
+  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [id])
   if (!rows[0] || rows[0].provider !== 'aliyun' || rows[0].source_status !== 'connected') throw new ApiError(409, 'DOMAIN_SOURCE_UNAVAILABLE', '域名来源当前不可用')
   return rows[0]
 }
