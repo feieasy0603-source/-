@@ -930,8 +930,8 @@ describe.sequential('MySQL-backed portal workflow', () => {
       const [synced, removed] = await Promise.all([syncing, removing])
       expect([synced.status, removed.status]).toEqual([200, 204])
       expect(removalSettled).toBe(true)
-      const [removedRows] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM domains WHERE public_id='domain-remove-barrier'")
-      expect(removedRows).toEqual([])
+      const [removedRows] = await pool.query<(mysql.RowDataPacket & { removed: number })[]>("SELECT removed_at IS NOT NULL AS removed FROM domains WHERE public_id='domain-remove-barrier'")
+      expect(removedRows).toEqual([{ removed: 1 }])
       expect(provider.zones.some(zone => zone.remoteId === 'zone-remove-barrier')).toBe(true)
     } finally {
       release.resolve()
@@ -958,6 +958,93 @@ describe.sequential('MySQL-backed portal workflow', () => {
       for (const method of providerMethods) expect(method).not.toHaveBeenCalled()
     } finally {
       await pool.query("DELETE FROM domains WHERE public_id='domain-remove-provider-free'")
+    }
+  })
+
+  it('soft-removes an assigned domain while preserving history and remote DNS', async () => {
+    const domainId = 'domain-remove-preserve'
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-remove-preserve', name: 'remove-preserve.example' }]
+    provider.records = [{ remoteId: 'rr-preserve', type: 'A', host: '@', value: '192.0.2.20', ttl: 600 }]
+    const preserveAdmin = request.agent(createApp({ db: pool, config, dnsProvider: provider }))
+    const providerMethods = [vi.spyOn(provider, 'listRecords'), vi.spyOn(provider, 'deleteRecord')]
+    await pool.query("INSERT INTO customers (public_id, name, company, email, phone) VALUES ('customer-remove-preserve','Preserve customer','Preserve company','preserve@example.test','10000')")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, customer_id, record_count) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-preserve','remove-preserve.example','assigned',(SELECT id FROM customers WHERE public_id='customer-remove-preserve'),1)", [domainId])
+    await pool.query("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, cycle, amount, source, status, payment_status) VALUES ('order-remove-preserve','ORD-REMOVE-PRESERVE',(SELECT id FROM customers WHERE public_id='customer-remove-preserve'),(SELECT id FROM domains WHERE public_id=?),'remove-preserve.example','root','monthly',29,'admin','active','paid')", [domainId])
+    await pool.query("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at) VALUES ('subscription-remove-preserve',(SELECT id FROM orders WHERE public_id='order-remove-preserve'),(SELECT id FROM customers WHERE public_id='customer-remove-preserve'),(SELECT id FROM domains WHERE public_id=?),'remove-preserve.example','root','monthly','active',UTC_DATE(),DATE_ADD(UTC_DATE(), INTERVAL 1 MONTH))", [domainId])
+    await pool.query("UPDATE domains SET subscription_id=(SELECT id FROM subscriptions WHERE public_id='subscription-remove-preserve') WHERE public_id=?", [domainId])
+    await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, enabled, source) VALUES ('record-remove-preserve',(SELECT id FROM domains WHERE public_id=?),'rr-preserve','A','@','192.0.2.20',600,TRUE,'aliyun')", [domainId])
+    try {
+      expect((await preserveAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      expect((await preserveAdmin.delete(`/api/domains/${domainId}?dns=preserve`)).status).toBe(204)
+      for (const method of providerMethods) expect(method).not.toHaveBeenCalled()
+      const [rows] = await pool.query<(mysql.RowDataPacket & { removed: number; order_count: number; subscription_count: number; record_count: number })[]>("SELECT d.removed_at IS NOT NULL AS removed, (SELECT COUNT(*) FROM orders WHERE domain_id=d.id) AS order_count, (SELECT COUNT(*) FROM subscriptions WHERE domain_id=d.id) AS subscription_count, (SELECT COUNT(*) FROM dns_records WHERE domain_id=d.id) AS record_count FROM domains d WHERE d.public_id=?", [domainId])
+      expect(rows).toEqual([{ removed: 1, order_count: 1, subscription_count: 1, record_count: 1 }])
+      expect((await preserveAdmin.get('/api/bootstrap')).body.domains.some((domain: { id: string }) => domain.id === domainId)).toBe(false)
+    } finally {
+      for (const method of providerMethods) method.mockRestore()
+      await pool.query('UPDATE domains SET subscription_id=NULL WHERE public_id=?', [domainId])
+      await pool.query("DELETE FROM subscriptions WHERE public_id='subscription-remove-preserve'")
+      await pool.query("DELETE FROM orders WHERE public_id='order-remove-preserve'")
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
+      await pool.query("DELETE FROM customers WHERE public_id='customer-remove-preserve'")
+    }
+  })
+
+  it('deletes every fresh remote record before soft-removing the domain', async () => {
+    const domainId = 'domain-remove-delete'
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-remove-delete', name: 'remove-delete.example' }]
+    provider.records = [
+      { remoteId: 'rr-delete-a', type: 'A', host: '@', value: '192.0.2.21', ttl: 600 },
+      { remoteId: 'rr-delete-b', type: 'TXT', host: '@', value: 'verify', ttl: 600 },
+    ]
+    const deleteRecord = vi.spyOn(provider, 'deleteRecord')
+    const deleteAdmin = request.agent(createApp({ db: pool, config, dnsProvider: provider }))
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, record_count) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-delete','remove-delete.example','available',99)", [domainId])
+    try {
+      expect((await deleteAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      expect((await deleteAdmin.delete(`/api/domains/${domainId}?dns=delete`)).status).toBe(204)
+      expect(deleteRecord.mock.calls.map(call => call[1])).toEqual(['rr-delete-a', 'rr-delete-b'])
+      const [rows] = await pool.query<(mysql.RowDataPacket & { removed: number; record_count: number; local_records: number })[]>("SELECT removed_at IS NOT NULL AS removed, record_count, (SELECT COUNT(*) FROM dns_records WHERE domain_id=d.id) AS local_records FROM domains d WHERE public_id=?", [domainId])
+      expect(rows).toEqual([{ removed: 1, record_count: 0, local_records: 0 }])
+      const [audits] = await pool.query<(mysql.RowDataPacket & { detail: string | Record<string, unknown> })[]>("SELECT detail FROM audit_logs WHERE action='domain.removed' AND resource_id=? ORDER BY id DESC LIMIT 1", [domainId])
+      const detail = typeof audits[0].detail === 'string' ? JSON.parse(audits[0].detail) : audits[0].detail
+      expect(detail).toMatchObject({ dnsAction: 'delete', remoteRecordCount: 2, deletedRecords: 2 })
+    } finally {
+      deleteRecord.mockRestore()
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
+    }
+  })
+
+  it('keeps the domain visible after a partial provider failure and succeeds on retry', async () => {
+    const domainId = 'domain-remove-retry'
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-remove-retry', name: 'remove-retry.example' }]
+    provider.records = [
+      { remoteId: 'rr-retry-a', type: 'A', host: '@', value: '192.0.2.22', ttl: 600 },
+      { remoteId: 'rr-retry-b', type: 'TXT', host: '@', value: 'retry', ttl: 600 },
+    ]
+    const originalDelete = provider.deleteRecord.bind(provider)
+    let failed = false
+    const deletion = vi.spyOn(provider, 'deleteRecord').mockImplementation(async (zone, remoteId) => {
+      if (remoteId === 'rr-retry-b' && !failed) { failed = true; throw new ApiError(502, 'PROVIDER_ERROR', 'delete failed') }
+      return originalDelete(zone, remoteId)
+    })
+    const retryAdmin = request.agent(createApp({ db: pool, config, dnsProvider: provider }))
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-retry','remove-retry.example','available')", [domainId])
+    try {
+      expect((await retryAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      const firstAttempt = await retryAdmin.delete(`/api/domains/${domainId}?dns=delete`)
+      expect(firstAttempt.status).toBe(502)
+      const [visible] = await pool.query<(mysql.RowDataPacket & { removed_at: Date | null })[]>('SELECT removed_at FROM domains WHERE public_id=?', [domainId])
+      expect(visible[0].removed_at).toBeNull()
+      expect(provider.records.map(record => record.remoteId)).toEqual(['rr-retry-b'])
+      expect((await retryAdmin.delete(`/api/domains/${domainId}?dns=delete`)).status).toBe(204)
+      expect(provider.records).toEqual([])
+    } finally {
+      deletion.mockRestore()
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
     }
   })
 
