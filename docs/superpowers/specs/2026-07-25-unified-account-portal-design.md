@@ -43,7 +43,7 @@ Registration rejects an email already owned by an administrator. Administrator e
 
 ### Login, switching, and logout
 
-- `POST /api/portal/auth/login` authenticates a linked customer normally. If the supplied credentials are for an active administrator, it provisions or loads the linked portal user and issues both session cookies.
+- `POST /api/portal/auth/login` issues both session cookies whenever the authenticated portal user is linked to an active administrator. If no portal user matches, it also recognizes valid active administrator credentials, provisions or loads the linked portal user, and issues both cookies.
 - `POST /api/auth/login` continues to authenticate administrators and also provisions or refreshes their portal session.
 - A new authenticated session endpoint returns profile data, whether the actor has administrator capability, and the current portal customer identity. The unified front end uses it instead of treating `/api/me` and `/api/portal/me` as mutually exclusive.
 - A unified logout endpoint revokes and clears both cookies. Legacy logout endpoints remain available for compatibility and also clear the matching side.
