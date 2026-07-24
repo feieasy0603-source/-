@@ -5,6 +5,7 @@ export type OrderSource = 'customer' | 'admin' | 'renewal'
 export type OrderStatus = 'pending' | 'review' | 'active' | 'cancelled'
 export type SubscriptionStatus = 'active' | 'expiring' | 'expired'
 export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'CAA'
+export type DomainRemovalDnsAction = 'preserve' | 'delete'
 
 export interface Plan {
   id: PlanKind

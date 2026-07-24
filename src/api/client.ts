@@ -1,4 +1,4 @@
-import type { AdminOrderInput, AliyunAccount, AliyunZoneChoice, BillingCycle, DnsRecord, DnsRecordInput, ImportDomainsResult, PaymentCapabilities, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
+import type { AdminOrderInput, AliyunAccount, AliyunZoneChoice, BillingCycle, DnsRecord, DnsRecordInput, DomainRemovalDnsAction, ImportDomainsResult, PaymentCapabilities, PlatformState, PlanKind, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant } from '../domain/types'
 
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly fields?: Record<string, string>) { super(message) }
@@ -30,7 +30,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     listAliyunZones: async (id: string) => (await request<{ zones: AliyunZoneChoice[] }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/zones`)).zones,
     importAliyunDomains: (id: string, remoteIds: string[]) => request<ImportDomainsResult>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/import`, { method: 'POST', body: JSON.stringify({ remoteIds }) }),
     syncAliyunAccount: (id: string) => request<{ synced: number; missing: number; conflicts: number }>(`/api/domain-sources/aliyun/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
-    removeDomainAsset: (domainId: string) => request<void>(`/api/domains/${encodeURIComponent(domainId)}`, { method: 'DELETE' }),
+    removeDomainAsset: (domainId: string, dns?: DomainRemovalDnsAction) => request<void>(`/api/domains/${encodeURIComponent(domainId)}${dns ? `?dns=${dns}` : ''}`, { method: 'DELETE' }),
     createAdminOrder,
     cancelOrder: (orderId: string) => request<PlatformState>(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { method: 'POST' }),
     submitProof: (orderId: string, proof: string) => request<PlatformState>(`/api/my/orders/${encodeURIComponent(orderId)}/payment-proof`, { method: 'POST', body: JSON.stringify({ proof }) }),
