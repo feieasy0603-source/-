@@ -5,7 +5,7 @@ import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise'
 import { MySqlAliyunAccountRepository, withSourceOperationLock } from '../aliyun-accounts.js'
 import { CredentialVault } from '../credential-vault.js'
 import { ApiError } from '../errors.js'
-import type { AliyunProviderFactory, DnsProviderResolver, RemoteZone } from '../provider.js'
+import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver, RemoteZone } from '../provider.js'
 
 interface RouteOptions {
   db: Pool | null
@@ -23,13 +23,14 @@ type Patch =
 export interface AliyunZoneChoice {
   remoteId: string
   name: string
-  state: 'eligible' | 'imported' | 'legacy' | 'conflict'
+  state: 'eligible' | 'imported' | 'removed' | 'legacy' | 'conflict'
   sourceName?: string
 }
 
 export interface ImportDomainsResult {
   imported: string[]
   reconnected: string[]
+  restored: string[]
   alreadyImported: string[]
   conflicts: Array<{ remoteId: string; name: string; sourceName: string }>
 }
@@ -41,6 +42,7 @@ interface LocalDomainRow extends RowDataPacket {
   name: string
   provider: string
   source_name: string
+  removed_at: Date | null
 }
 
 interface TrustedZone {
@@ -62,6 +64,7 @@ interface SyncDomainRow extends RowDataPacket {
 type ZoneOwnership =
   | { state: 'eligible' }
   | { state: 'imported'; domain: LocalDomainRow }
+  | { state: 'removed'; domain: LocalDomainRow }
   | { state: 'legacy'; domain: LocalDomainRow }
   | { state: 'conflict'; sourceName: string }
 
@@ -171,7 +174,7 @@ function selectedZones(zones: RemoteZone[], remoteIds: string[]): TrustedZone[] 
 
 async function localDomains(db: Pool | PoolConnection): Promise<LocalDomainRow[]> {
   const [rows] = await db.query<LocalDomainRow[]>(`
-    SELECT d.id, d.source_id, d.remote_id, d.name, s.provider, s.name AS source_name
+    SELECT d.id, d.source_id, d.remote_id, d.name, d.removed_at, s.provider, s.name AS source_name
     FROM domains d
     JOIN domain_sources s ON s.id=d.source_id
   `)
@@ -192,11 +195,13 @@ function domainsByName(domains: LocalDomainRow[]): Map<string, LocalDomainRow[]>
 function ownership(sourceId: number, remoteId: string, matching: LocalDomainRow[], domains: LocalDomainRow[]): ZoneOwnership {
   const exactRemote = domains.find(domain => domain.source_id === sourceId && domain.remote_id === remoteId)
   if (exactRemote) {
+    if (exactRemote.removed_at) return { state: 'removed', domain: exactRemote }
     const competing = matching.find(domain => domain.id !== exactRemote.id)
     return competing ? { state: 'conflict', sourceName: competing.source_name } : { state: 'imported', domain: exactRemote }
   }
   const imported = matching.find(domain => domain.source_id === sourceId)
   if (imported) {
+    if (imported.removed_at) return { state: 'removed', domain: imported }
     const competing = matching.find(domain => domain.id !== imported.id)
     return competing ? { state: 'conflict', sourceName: competing.source_name } : { state: 'imported', domain: imported }
   }
@@ -252,18 +257,34 @@ async function writableSource(connection: PoolConnection, sourceId: number): Pro
   if (source.status === 'disabled') throw new ApiError(409, 'SOURCE_DISABLED', '阿里云账号已停用')
 }
 
-async function importSelectedDomains(db: Pool, sourceId: number, zones: TrustedZone[]): Promise<ImportDomainsResult> {
+async function refreshLocalRecords(connection: PoolConnection, provider: DnsProvider, domainId: number, zone: TrustedZone): Promise<void> {
+  const records = await provider.listRecords({ remoteId: zone.remoteId, name: zone.name })
+  await connection.query('DELETE FROM dns_records WHERE domain_id=?', [domainId])
+  for (const record of records) {
+    await connection.query(
+      "INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'aliyun')",
+      [`record-${randomUUID()}`, domainId, record.remoteId, record.type, record.host, record.value, record.ttl, record.priority ?? null],
+    )
+  }
+  await connection.query('UPDATE domains SET record_count=? WHERE id=?', [records.length, domainId])
+}
+
+async function importSelectedDomains(db: Pool, sourceId: number, zones: TrustedZone[], provider: DnsProvider): Promise<ImportDomainsResult> {
   return withDomainNameLocks(db, zones.map(zone => zone.normalizedName), async connection => {
     await connection.beginTransaction()
     try {
       await writableSource(connection, sourceId)
       const domains = await localDomains(connection)
       const byName = domainsByName(domains)
-      const result: ImportDomainsResult = { imported: [], reconnected: [], alreadyImported: [], conflicts: [] }
+      const result: ImportDomainsResult = { imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] }
       for (const zone of zones) {
         const state = ownership(sourceId, zone.remoteId, byName.get(zone.normalizedName) ?? [], domains)
         if (state.state === 'conflict') {
           result.conflicts.push({ remoteId: zone.remoteId, name: zone.name, sourceName: state.sourceName })
+        } else if (state.state === 'removed') {
+          await connection.query("UPDATE domains SET removed_at=NULL, remote_id=?, name=?, synced_at=UTC_TIMESTAMP(6), status=IF(customer_id IS NULL,'available','assigned'), error_source=NULL WHERE id=?", [zone.remoteId, zone.name, state.domain.id])
+          await refreshLocalRecords(connection, provider, state.domain.id, zone)
+          result.restored.push(zone.name)
         } else if (state.state === 'imported') {
           if (state.domain.remote_id === zone.remoteId) result.alreadyImported.push(zone.name)
           else {
@@ -290,7 +311,7 @@ async function importSelectedDomains(db: Pool, sourceId: number, zones: TrustedZ
 }
 
 async function syncImportedDomains(db: Pool, sourceId: number, zones: TrustedZone[]): Promise<{ synced: number; missing: number; conflicts: number }> {
-  const [attachedRows] = await db.query<SyncDomainRow[]>('SELECT remote_id FROM domains WHERE source_id=?', [sourceId])
+  const [attachedRows] = await db.query<SyncDomainRow[]>('SELECT remote_id FROM domains WHERE source_id=? AND removed_at IS NULL', [sourceId])
   const attached = new Set(attachedRows.map(domain => domain.remote_id))
   const visible = zones.filter(zone => attached.has(zone.remoteId))
   return withDomainNameLocks(db, visible.map(zone => zone.normalizedName), async connection => {
@@ -298,8 +319,9 @@ async function syncImportedDomains(db: Pool, sourceId: number, zones: TrustedZon
     try {
       await writableSource(connection, sourceId)
       const domains = await localDomains(connection)
-      const byName = domainsByName(domains)
-      const owned = new Map(domains.filter(domain => domain.source_id === sourceId).map(domain => [domain.remote_id, domain]))
+      const activeDomains = domains.filter(domain => !domain.removed_at)
+      const byName = domainsByName(activeDomains)
+      const owned = new Map(activeDomains.filter(domain => domain.source_id === sourceId).map(domain => [domain.remote_id, domain]))
       let synced = 0
       let conflicts = 0
       for (const zone of visible) {
@@ -307,19 +329,19 @@ async function syncImportedDomains(db: Pool, sourceId: number, zones: TrustedZon
         if (!domain) continue
         const competing = (byName.get(zone.normalizedName) ?? []).find(candidate => candidate.id !== domain.id)
         if (competing) {
-          await connection.query("UPDATE domains SET status='error', error_source='sync' WHERE id=? AND (error_source IS NULL OR error_source<>'dns')", [domain.id])
+          await connection.query("UPDATE domains SET status='error', error_source='sync' WHERE id=? AND removed_at IS NULL AND (error_source IS NULL OR error_source<>'dns')", [domain.id])
           conflicts += 1
           continue
         }
-        await connection.query("UPDATE domains SET name=?, synced_at=UTC_TIMESTAMP(6), status=IF(error_source='dns','error',IF(customer_id IS NULL,'available','assigned')), error_source=IF(error_source='dns','dns',NULL) WHERE id=?", [zone.name, domain.id])
+        await connection.query("UPDATE domains SET name=?, synced_at=UTC_TIMESTAMP(6), status=IF(error_source='dns','error',IF(customer_id IS NULL,'available','assigned')), error_source=IF(error_source='dns','dns',NULL) WHERE id=? AND removed_at IS NULL", [zone.name, domain.id])
         synced += 1
       }
       const visibleIds = new Set(visible.map(zone => zone.remoteId))
       const missing = attachedRows.filter(domain => !visibleIds.has(domain.remote_id))
       if (visibleIds.size) {
-        await connection.query(`UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND remote_id NOT IN (${[...visibleIds].map(() => '?').join(',')}) AND (error_source IS NULL OR error_source<>'dns')`, [sourceId, ...visibleIds])
+        await connection.query(`UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND removed_at IS NULL AND remote_id NOT IN (${[...visibleIds].map(() => '?').join(',')}) AND (error_source IS NULL OR error_source<>'dns')`, [sourceId, ...visibleIds])
       } else {
-        await connection.query("UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND (error_source IS NULL OR error_source<>'dns')", [sourceId])
+        await connection.query("UPDATE domains SET status='error', error_source='sync' WHERE source_id=? AND removed_at IS NULL AND (error_source IS NULL OR error_source<>'dns')", [sourceId])
       }
       await connection.query("UPDATE domain_sources SET status='connected', last_sync_at=UTC_TIMESTAMP(6), last_error=NULL WHERE id=?", [sourceId])
       await connection.query('INSERT INTO activities (type, title, detail) VALUES (?, ?, ?)', ['sync', '阿里云域名池同步完成', `同步 ${synced} 个域名，缺失 ${missing.length} 个域名，冲突 ${conflicts} 个域名`])
@@ -357,7 +379,7 @@ export function domainSourceRoutes(options: RouteOptions): Router {
     try {
       const remoteIds = selectedRemoteIds(request.body)
       const id = await sourceId(request.params.sourceId)
-      const result = await options.providers.withSourceProvider(id, async provider => importSelectedDomains(database(), id, selectedZones(await provider.listZones(), remoteIds)))
+      const result = await options.providers.withSourceProvider(id, async provider => importSelectedDomains(database(), id, selectedZones(await provider.listZones(), remoteIds), provider))
       response.json(result)
     } catch (error) { next(normalizeDomainSourceError(error)) }
   })

@@ -10,7 +10,7 @@ describe('frontend API client', () => {
   })
 
   it('uses per-account Aliyun lifecycle and selectable-domain endpoints', async () => {
-    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ accounts: [], account: {}, zones: [], imported: [], reconnected: [], alreadyImported: [], conflicts: [] }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ accounts: [], account: {}, zones: [], imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] }), { status: 200, headers: { 'content-type': 'application/json' } }))
     const client = createApiClient(fetcher)
 
     await client.listAliyunAccounts()

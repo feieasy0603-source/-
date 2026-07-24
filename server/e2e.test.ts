@@ -86,6 +86,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect(response.body).toEqual({
       imported: ['new.example'],
       reconnected: ['example.com', 'exclusive.test', 'race.test'],
+      restored: [],
       alreadyImported: [],
       conflicts: [{ remoteId: 'zone-conflict', name: 'conflict.example', sourceName: 'Other account' }],
     })
@@ -161,6 +162,48 @@ describe.sequential('MySQL-backed portal workflow', () => {
       { remote_id: 'zone-1', status: 'available', error_source: null },
       { remote_id: 'zone-2', status: 'available', error_source: null },
     ])
+  })
+
+  it('does not sync removed domains and restores the same row only by explicit import', async () => {
+    expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    const [before] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string; source_id: number; remote_id: string; name: string; status: string; error_source: string | null; removed_at: Date | null; record_count: number })[]>("SELECT id, public_id, source_id, remote_id, name, status, error_source, removed_at, record_count FROM domains WHERE public_id='domain-1'")
+    const [cachedBefore] = await pool.query<(mysql.RowDataPacket & { public_id: string; remote_id: string; type: string; host: string; value: string; ttl: number; priority: number | null; enabled: number; source: string })[]>("SELECT public_id, remote_id, type, host, value, ttl, priority, enabled, source FROM dns_records WHERE domain_id=?", [before[0].id])
+    const zonesBefore = [...dns.zones]
+    const recordsBefore = [...dns.records]
+    try {
+      await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, enabled, source) VALUES ('record-untouched', (SELECT id FROM domains WHERE public_id='domain-2'), 'rr-untouched', 'A', '@', '192.0.2.7', 600, TRUE, 'aliyun')")
+      await pool.query("UPDATE domains SET source_id=(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'), name='removed-local.example', status='error', error_source='sync', removed_at=UTC_TIMESTAMP(6) WHERE public_id='domain-1'")
+      dns.zones = [...zonesBefore.filter(zone => zone.remoteId !== 'zone-1'), { remoteId: 'zone-1', name: 'example.com' }]
+      dns.records = [{ remoteId: 'rr-current', type: 'A', host: '@', value: '192.0.2.8', ttl: 600 }]
+
+      const choices = await admin.get('/api/domain-sources/aliyun/source-aliyun-a/zones')
+      expect(choices.status, JSON.stringify(choices.body)).toBe(200)
+      expect(choices.body.zones).toContainEqual({ remoteId: 'zone-1', name: 'example.com', state: 'removed' })
+      expect((await admin.post('/api/domain-sources/aliyun/source-aliyun-a/sync').send()).status).toBe(200)
+      const [stillRemoved] = await pool.query<(mysql.RowDataPacket & { name: string; removed_at: Date | null })[]>("SELECT name, removed_at FROM domains WHERE public_id='domain-1'")
+      expect(stillRemoved[0]).toMatchObject({ name: 'removed-local.example' })
+      expect(stillRemoved[0].removed_at).not.toBeNull()
+
+      const restored = await admin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-1'] })
+      expect(restored.body).toEqual({ imported: [], reconnected: [], restored: ['example.com'], alreadyImported: [], conflicts: [] })
+      const [after] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string; removed_at: Date | null; name: string; record_count: number })[]>("SELECT id, public_id, removed_at, name, record_count FROM domains WHERE public_id='domain-1'")
+      expect(after).toEqual([{ id: before[0].id, public_id: before[0].public_id, removed_at: null, name: 'example.com', record_count: 1 }])
+      const [records] = await pool.query<(mysql.RowDataPacket & { domain: string; remote_id: string; value: string })[]>("SELECT d.public_id AS domain, r.remote_id, r.value FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id IN ('domain-1','domain-2') ORDER BY d.public_id, r.remote_id")
+      expect(records).toEqual(expect.arrayContaining([
+        { domain: 'domain-1', remote_id: 'rr-current', value: '192.0.2.8' },
+        { domain: 'domain-2', remote_id: 'rr-untouched', value: '192.0.2.7' },
+      ]))
+      expect(records.filter(record => record.domain === 'domain-1')).toEqual([{ domain: 'domain-1', remote_id: 'rr-current', value: '192.0.2.8' }])
+      expect((await admin.get('/api/bootstrap')).body.domains.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(true)
+    } finally {
+      dns.zones = zonesBefore
+      dns.records = recordsBefore
+      await pool.query("DELETE FROM dns_records WHERE domain_id=? OR public_id='record-untouched'", [before[0].id])
+      for (const record of cachedBefore) {
+        await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [record.public_id, before[0].id, record.remote_id, record.type, record.host, record.value, record.ttl, record.priority, record.enabled, record.source])
+      }
+      await pool.query('UPDATE domains SET source_id=?, remote_id=?, name=?, status=?, error_source=?, removed_at=?, record_count=? WHERE id=?', [before[0].source_id, before[0].remote_id, before[0].name, before[0].status, before[0].error_source, before[0].removed_at, before[0].record_count, before[0].id])
+    }
   })
 
   it('completes customer purchase, payment, DNS, grant and expiry workflows', async () => {

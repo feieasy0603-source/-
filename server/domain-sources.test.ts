@@ -166,12 +166,13 @@ describe('Aliyun domain source routes', () => {
     expect(JSON.stringify(response.body)).not.toContain('secret-a')
   })
 
-  it('previews selectable zones with imported, legacy, and conflicting ownership states', async () => {
+  it('previews selectable zones with imported, removed, legacy, and conflicting ownership states', async () => {
     const provider = dnsProvider()
     provider.listZones.mockResolvedValue([
       { remoteId: 'zone-new', name: 'new.example' },
       { remoteId: 'zone-imported', name: 'imported.example' },
       { remoteId: 'zone-renamed', name: 'renamed.example' },
+      { remoteId: 'zone-removed', name: 'removed.example' },
       { remoteId: 'zone-legacy', name: 'legacy.example' },
       { remoteId: 'zone-conflict', name: 'conflict.example' },
     ])
@@ -179,11 +180,12 @@ describe('Aliyun domain source routes', () => {
       [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
       provider,
       [
-        { id: 101, source_id: 11, remote_id: 'zone-imported', name: 'old-imported.example', provider: 'aliyun', source_name: 'Production' },
-        { id: 104, source_id: 12, remote_id: 'zone-other-imported', name: 'imported.example', provider: 'aliyun', source_name: 'Other account' },
-        { id: 105, source_id: 11, remote_id: 'zone-renamed', name: 'old-renamed.example', provider: 'aliyun', source_name: 'Production' },
-        { id: 102, source_id: 21, remote_id: 'manual:legacy', name: 'legacy.example.', provider: 'manual', source_name: 'Legacy inventory' },
-        { id: 103, source_id: 12, remote_id: 'zone-conflict', name: 'CONFLICT.example', provider: 'aliyun', source_name: 'Other account' },
+        { id: 101, source_id: 11, remote_id: 'zone-imported', name: 'old-imported.example', provider: 'aliyun', source_name: 'Production', removed_at: null },
+        { id: 104, source_id: 12, remote_id: 'zone-other-imported', name: 'imported.example', provider: 'aliyun', source_name: 'Other account', removed_at: null },
+        { id: 105, source_id: 11, remote_id: 'zone-renamed', name: 'old-renamed.example', provider: 'aliyun', source_name: 'Production', removed_at: null },
+        { id: 106, source_id: 11, remote_id: 'zone-removed', name: 'removed.example', provider: 'aliyun', source_name: 'Production', removed_at: new Date() },
+        { id: 102, source_id: 21, remote_id: 'manual:legacy', name: 'legacy.example.', provider: 'manual', source_name: 'Legacy inventory', removed_at: null },
+        { id: 103, source_id: 12, remote_id: 'zone-conflict', name: 'CONFLICT.example', provider: 'aliyun', source_name: 'Other account', removed_at: null },
       ],
     )
 
@@ -194,6 +196,7 @@ describe('Aliyun domain source routes', () => {
       { remoteId: 'zone-new', name: 'new.example', state: 'eligible' },
       { remoteId: 'zone-imported', name: 'imported.example', state: 'conflict', sourceName: 'Other account' },
       { remoteId: 'zone-renamed', name: 'renamed.example', state: 'imported' },
+      { remoteId: 'zone-removed', name: 'removed.example', state: 'removed' },
       { remoteId: 'zone-legacy', name: 'legacy.example', state: 'legacy' },
       { remoteId: 'zone-conflict', name: 'conflict.example', state: 'conflict', sourceName: 'Other account' },
     ])

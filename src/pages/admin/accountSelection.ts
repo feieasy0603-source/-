@@ -13,7 +13,7 @@ export function formatImportIssues(result: ImportDomainsResult, zones: AliyunZon
 }
 
 export function remainingSelectedZoneIds(selected: Set<string>, result: ImportDomainsResult, zones: AliyunZoneChoice[]) {
-  const completedNames = new Set([...result.imported, ...result.reconnected])
+  const completedNames = new Set([...result.imported, ...result.reconnected, ...result.restored])
   const completedRemoteIds = new Set(zones.filter(zone => completedNames.has(zone.name)).map(zone => zone.remoteId))
   return new Set([...selected].filter(remoteId => !completedRemoteIds.has(remoteId)))
 }

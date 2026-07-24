@@ -21,6 +21,7 @@ describe('account selection safeguards', () => {
     const result: ImportDomainsResult = {
       imported: ['example.com'],
       reconnected: [],
+      restored: [],
       alreadyImported: ['taken.com'],
       conflicts: [{ remoteId: 'zone-3', name: 'conflict.com', sourceName: '共享账号' }],
     }
@@ -35,6 +36,7 @@ describe('account selection safeguards', () => {
     const result: ImportDomainsResult = {
       imported: ['example.com'],
       reconnected: [],
+      restored: [],
       alreadyImported: ['taken.com'],
       conflicts: [],
     }
@@ -52,7 +54,7 @@ describe('account selection safeguards', () => {
   })
 
   it('renders a mobile current-page select-all checkbox outside the hidden table header', () => {
-    const html = renderToStaticMarkup(<ImportDomainsModal account={account} zones={zones} loading={false} error="" onClose={() => undefined} onImport={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} />)
+    const html = renderToStaticMarkup(<ImportDomainsModal account={account} zones={zones} loading={false} error="" onClose={() => undefined} onImport={async () => ({ imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] })} />)
 
     expect(html).toContain('mobile-page-select')
     expect(html).toContain('选择本页可导入域名')

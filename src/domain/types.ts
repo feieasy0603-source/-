@@ -54,13 +54,14 @@ export interface AliyunAccount {
 export interface AliyunZoneChoice {
   remoteId: string
   name: string
-  state: 'eligible' | 'imported' | 'legacy' | 'conflict'
+  state: 'eligible' | 'imported' | 'removed' | 'legacy' | 'conflict'
   sourceName?: string
 }
 
 export interface ImportDomainsResult {
   imported: string[]
   reconnected: string[]
+  restored: string[]
   alreadyImported: string[]
   conflicts: Array<{ remoteId: string; name: string; sourceName: string }>
 }

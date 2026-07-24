@@ -2,12 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Button, Modal } from '../components/Ui'
 import { createDemoState } from '../data/seed'
-import type { DomainAsset, PlatformState, PortalOrder } from '../domain/types'
+import type { AliyunZoneChoice, DomainAsset, PlatformState, PortalOrder } from '../domain/types'
 import { AdminOrderModal, AdminOrders, matchingOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
-import { AccountEditorModal, AdminDomains, DomainRemovalModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
+import { AccountEditorModal, AdminDomains, DomainRemovalModal, ImportDomainsModal, domainRemovalCloseHandler, domainRemovalReason, IMPORT_PAGE_SIZE, isSelectableZone, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminApp, removeDomainFromState } from './AdminApp'
-import { mutateThenRefresh } from '../pages/admin/accountSelection'
+import { mutateThenRefresh, remainingSelectedZoneIds } from '../pages/admin/accountSelection'
 import { dnsEligibilityReason } from '../pages/admin/dnsEligibility'
 import { hasPendingCountdown, PortalApp, type PortalInitialData } from './PortalApp'
 
@@ -104,7 +104,7 @@ describe('separate application entries', () => {
   })
 
   it('renders domain-pool and Aliyun-account tabs with password-only credential fields', () => {
-    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
+    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
     const form = renderToStaticMarkup(<AccountEditorModal account={null} onClose={() => undefined} onSave={async () => undefined} />)
 
     expect(html).toContain('role="tablist"')
@@ -172,7 +172,7 @@ describe('separate application entries', () => {
   })
 
   it('exposes a disabled domain removal reason in the accessible name', () => {
-    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
+    const html = renderToStaticMarkup(<AdminDomains state={createDemoState()} accounts={[]} onOpenDns={() => undefined} onSaveAccount={async () => undefined} onTestAccount={async () => undefined} onSetAccountStatus={async () => undefined} onDeleteAccount={async () => undefined} onSyncAccount={async () => undefined} onLoadZones={async () => []} onImportDomains={async () => ({ imported: [], reconnected: [], restored: [], alreadyImported: [], conflicts: [] })} onRemoveDomain={async () => undefined} />)
 
     expect(html).toContain('无法移出 nimbus.cn：域名仍有关联订单')
   })
@@ -188,6 +188,15 @@ describe('separate application entries', () => {
     expect(first.totalPages).toBe(2)
     expect([...toggleSelectablePage(new Set(), first.rows, true)]).toHaveLength(23)
     expect(pagedZoneChoices(zones, 'domain-30', 1).rows.map(zone => zone.remoteId)).toEqual(['zone-30'])
+  })
+
+  it('renders removed zones as restorable and clears restored selections', () => {
+    const zones: AliyunZoneChoice[] = [{ remoteId: 'zone-removed', name: 'removed.example', state: 'removed' }]
+    const html = renderToStaticMarkup(<ImportDomainsModal account={{ id: 'source-1', name: 'Production', status: 'connected', maskedAccessKeyId: 'LTAI****1234', domainCount: 0 }} zones={zones} loading={false} error="" onClose={() => undefined} onImport={async () => ({ imported: [], reconnected: [], restored: ['removed.example'], alreadyImported: [], conflicts: [] })} />)
+
+    expect(isSelectableZone(zones[0])).toBe(true)
+    expect(html).toContain('可恢复')
+    expect([...remainingSelectedZoneIds(new Set(['zone-removed']), { imported: [], reconnected: [], restored: ['removed.example'], alreadyImported: [], conflicts: [] }, zones)]).toEqual([])
   })
 
   it('offers DNS only for connected Aliyun assets and retains the reason for legacy assets', () => {
