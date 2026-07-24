@@ -194,22 +194,22 @@ function domainsByName(domains: LocalDomainRow[]): Map<string, LocalDomainRow[]>
 
 function ownership(sourceId: number, remoteId: string, matching: LocalDomainRow[], domains: LocalDomainRow[]): ZoneOwnership {
   const exactRemote = domains.find(domain => domain.source_id === sourceId && domain.remote_id === remoteId)
+  const activeMatching = matching.filter(domain => !domain.removed_at)
   if (exactRemote) {
-    if (exactRemote.removed_at) return { state: 'removed', domain: exactRemote }
-    const competing = matching.find(domain => domain.id !== exactRemote.id)
-    return competing ? { state: 'conflict', sourceName: competing.source_name } : { state: 'imported', domain: exactRemote }
+    const competing = activeMatching.find(domain => domain.id !== exactRemote.id)
+    if (competing) return { state: 'conflict', sourceName: competing.source_name }
+    return exactRemote.removed_at ? { state: 'removed', domain: exactRemote } : { state: 'imported', domain: exactRemote }
   }
-  const imported = matching.find(domain => domain.source_id === sourceId)
+  const imported = activeMatching.find(domain => domain.source_id === sourceId)
   if (imported) {
-    if (imported.removed_at) return { state: 'removed', domain: imported }
-    const competing = matching.find(domain => domain.id !== imported.id)
+    const competing = activeMatching.find(domain => domain.id !== imported.id)
     return competing ? { state: 'conflict', sourceName: competing.source_name } : { state: 'imported', domain: imported }
   }
-  const foreignAliyun = matching.find(domain => domain.provider === 'aliyun')
+  const foreignAliyun = activeMatching.find(domain => domain.provider === 'aliyun')
   if (foreignAliyun) return { state: 'conflict', sourceName: foreignAliyun.source_name }
-  const legacy = matching.find(domain => domain.provider === 'manual')
+  const legacy = activeMatching.find(domain => domain.provider === 'manual')
   if (legacy) return { state: 'legacy', domain: legacy }
-  return matching[0] ? { state: 'conflict', sourceName: matching[0].source_name } : { state: 'eligible' }
+  return activeMatching[0] ? { state: 'conflict', sourceName: activeMatching[0].source_name } : { state: 'eligible' }
 }
 
 function zoneChoices(sourceId: number, zones: TrustedZone[], domains: LocalDomainRow[]): AliyunZoneChoice[] {

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import type { RowDataPacket } from 'mysql2'
 import { assertDatabaseConfig, loadConfig } from './config.js'
 import { createDbPool } from './db.js'
+import { runMigrationStatements } from './migration-runner.js'
 
 const config = loadConfig()
 assertDatabaseConfig(config)
@@ -21,7 +22,7 @@ try {
     const connection = await pool.getConnection()
     try {
       await connection.beginTransaction()
-      for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await connection.query(statement)
+      await runMigrationStatements(connection, file, sql)
       await connection.query('INSERT INTO schema_migrations (name) VALUES (?)', [file])
       await connection.commit()
       console.log(`Applied ${file}`)

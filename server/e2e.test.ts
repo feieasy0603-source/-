@@ -12,6 +12,7 @@ import { CredentialVault } from './credential-vault.js'
 import { createDbPool } from './db.js'
 import { ApiError } from './errors.js'
 import { runMaintenanceJobs } from './jobs.js'
+import { runMigrationStatements } from './migration-runner.js'
 import { signAlipayFields } from './payment/alipay.js'
 import type { DnsProvider, DnsProviderResolver, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
 
@@ -42,7 +43,12 @@ let pool: Pool
 
 async function migrate(db: Pool, selectedFiles?: string[]) {
   const directory = fileURLToPath(new URL('./migrations', import.meta.url)); const files = (await readdir(directory)).filter(file => /^\d+_.+\.sql$/.test(file)).sort()
-  for (const file of selectedFiles ? files.filter(file => selectedFiles.includes(file)) : files) { const sql = await readFile(join(directory, file), 'utf8'); for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement) }
+  for (const file of selectedFiles ? files.filter(file => selectedFiles.includes(file)) : files) {
+    const sql = await readFile(join(directory, file), 'utf8')
+    const connection = await db.getConnection()
+    try { await runMigrationStatements(connection, file, sql) }
+    finally { connection.release() }
+  }
 }
 
 describe.sequential('MySQL-backed portal workflow', () => {
@@ -203,6 +209,28 @@ describe.sequential('MySQL-backed portal workflow', () => {
         await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [record.public_id, before[0].id, record.remote_id, record.type, record.host, record.value, record.ttl, record.priority, record.enabled, record.source])
       }
       await pool.query('UPDATE domains SET source_id=?, remote_id=?, name=?, status=?, error_source=?, removed_at=?, record_count=? WHERE id=?', [before[0].source_id, before[0].remote_id, before[0].name, before[0].status, before[0].error_source, before[0].removed_at, before[0].record_count, before[0].id])
+    }
+  })
+
+  it('imports a recreated remote zone without restoring a same-name tombstone', async () => {
+    expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+    const zonesBefore = [...dns.zones]
+    try {
+      await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, removed_at) VALUES ('domain-recreated-tombstone', (SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'), 'zone-recreated-old', 'recreated.test', 'available', UTC_TIMESTAMP(6))")
+      dns.zones = [{ remoteId: 'zone-recreated-new', name: 'recreated.test' }]
+
+      const response = await admin.post('/api/domain-sources/aliyun/source-aliyun-a/import').send({ remoteIds: ['zone-recreated-new'] })
+
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual({ imported: ['recreated.test'], reconnected: [], restored: [], alreadyImported: [], conflicts: [] })
+      const [domains] = await pool.query<(mysql.RowDataPacket & { remote_id: string; active: number })[]>("SELECT remote_id, removed_at IS NULL AS active FROM domains WHERE remote_id IN ('zone-recreated-old', 'zone-recreated-new') ORDER BY remote_id")
+      expect(domains).toEqual([
+        { remote_id: 'zone-recreated-new', active: 1 },
+        { remote_id: 'zone-recreated-old', active: 0 },
+      ])
+    } finally {
+      dns.zones = zonesBefore
+      await pool.query("DELETE FROM domains WHERE public_id='domain-recreated-tombstone' OR remote_id='zone-recreated-new'")
     }
   })
 
@@ -1327,6 +1355,42 @@ describe.sequential('007 Aliyun credential migration duplicate preflight', () =>
     expect(domains).toEqual([
       { public_id: 'duplicate-environment-domain', source: 'duplicate-environment', status: 'available', error_source: null },
       { public_id: 'duplicate-manual-domain', source: 'duplicate-manual', status: 'assigned', error_source: null },
+    ])
+  })
+})
+
+describe.sequential('008 domain pool removal migration retry', () => {
+  const retryDatabase = `${sourceDatabase}_migration_008_retry_test`
+  const retryUrl = new URL(sourceUrl); retryUrl.pathname = `/${retryDatabase}`
+  let retryPool: Pool
+
+  beforeAll(async () => {
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${retryDatabase}\``)
+    await root.query(`CREATE DATABASE \`${retryDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+    await root.end()
+    retryPool = createDbPool(retryUrl.toString())
+    const files = (await readdir(fileURLToPath(new URL('./migrations', import.meta.url)))).filter(file => /^00[1-7]_.*\.sql$/.test(file))
+    await migrate(retryPool, files)
+  }, 30_000)
+
+  afterAll(async () => {
+    if (retryPool) await retryPool.end()
+    const root = await mysql.createConnection({ uri: serverUrl.toString() })
+    await root.query(`DROP DATABASE IF EXISTS \`${retryDatabase}\``)
+    await root.end()
+  })
+
+  it('replays completed DDL when its migration record is absent', async () => {
+    await migrate(retryPool, ['008_domain_pool_removal.sql'])
+    await expect(migrate(retryPool, ['008_domain_pool_removal.sql'])).resolves.toBeUndefined()
+
+    const [columns] = await retryPool.query<(mysql.RowDataPacket & { COLUMN_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null })[]>("SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='domains' AND COLUMN_NAME='removed_at'")
+    const [index] = await retryPool.query<(mysql.RowDataPacket & { SEQ_IN_INDEX: number; COLUMN_NAME: string; NON_UNIQUE: number; SUB_PART: number | null })[]>("SELECT SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='domains' AND INDEX_NAME='idx_domains_pool' ORDER BY SEQ_IN_INDEX")
+    expect(columns).toEqual([{ COLUMN_TYPE: 'datetime(6)', IS_NULLABLE: 'YES', COLUMN_DEFAULT: null }])
+    expect(index).toEqual([
+      { SEQ_IN_INDEX: 1, COLUMN_NAME: 'removed_at', NON_UNIQUE: 1, SUB_PART: null },
+      { SEQ_IN_INDEX: 2, COLUMN_NAME: 'status', NON_UNIQUE: 1, SUB_PART: null },
     ])
   })
 })

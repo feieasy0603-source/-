@@ -203,6 +203,21 @@ describe('Aliyun domain source routes', () => {
     expect(providers.withSourceProvider).toHaveBeenCalledWith(11, expect.any(Function))
   })
 
+  it('treats a same-name tombstone with a different remote ID as a new import', async () => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue([{ remoteId: 'zone-recreated', name: 'recreated.example' }])
+    const { admin } = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+      [{ id: 106, source_id: 11, remote_id: 'zone-old', name: 'recreated.example', provider: 'aliyun', source_name: 'Production', removed_at: new Date() }],
+    )
+
+    const response = await admin().get('/api/domain-sources/aliyun/source-a/zones')
+
+    expect(response.status).toBe(200)
+    expect(response.body.zones).toEqual([{ remoteId: 'zone-recreated', name: 'recreated.example', state: 'eligible' }])
+  })
+
   it.each([
     ['remote IDs', [
       { remoteId: 'zone-duplicate', name: 'first.example' },
