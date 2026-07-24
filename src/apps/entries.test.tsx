@@ -201,7 +201,7 @@ describe('separate application entries', () => {
 
   it('renders removed zones as restorable and clears restored selections', () => {
     const zones: AliyunZoneChoice[] = [{ remoteId: 'zone-removed', name: 'removed.example', state: 'removed' }]
-    const html = renderToStaticMarkup(<ImportDomainsModal account={{ id: 'source-1', name: 'Production', status: 'connected', maskedAccessKeyId: 'LTAI****1234', domainCount: 0 }} zones={zones} loading={false} error="" onClose={() => undefined} onImport={async () => ({ imported: [], reconnected: [], restored: ['removed.example'], alreadyImported: [], conflicts: [] })} />)
+    const html = renderToStaticMarkup(<ImportDomainsModal account={{ id: 'source-1', name: 'Production', status: 'connected', maskedAccessKeyId: 'LTAI****1234', dnsManagementAvailable: true, domainCount: 0 }} zones={zones} loading={false} error="" onClose={() => undefined} onImport={async () => ({ imported: [], reconnected: [], restored: ['removed.example'], alreadyImported: [], conflicts: [] })} />)
 
     expect(isSelectableZone(zones[0])).toBe(true)
     expect(html).toContain('可恢复')

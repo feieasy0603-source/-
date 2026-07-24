@@ -4,7 +4,7 @@ import type { AliyunAccount, AliyunZoneChoice, ImportDomainsResult } from '../..
 import { ImportDomainsModal } from './AdminDomains'
 import { acceptsZoneResponse, formatImportIssues, mutateThenRefresh, remainingSelectedZoneIds } from './accountSelection'
 
-const account: AliyunAccount = { id: 'account-1', name: '生产账号', status: 'connected', maskedAccessKeyId: 'LTAI****1234', domainCount: 0 }
+const account: AliyunAccount = { id: 'account-1', name: '生产账号', status: 'connected', maskedAccessKeyId: 'LTAI****1234', dnsManagementAvailable: true, domainCount: 0 }
 const zones: AliyunZoneChoice[] = [
   { remoteId: 'zone-1', name: 'example.com', state: 'eligible' },
   { remoteId: 'zone-2', name: 'taken.com', state: 'eligible' },

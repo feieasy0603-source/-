@@ -61,10 +61,6 @@ function timestamp(value: Date | string | null): string | undefined {
   return value instanceof Date ? value.toISOString() : value
 }
 
-function credentialsUnavailable(): ApiError {
-  return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用')
-}
-
 export class MySqlAliyunAccountRepository {
   constructor(private readonly db: Pool, private readonly vault: CredentialVault) {}
 
@@ -228,11 +224,6 @@ export class MySqlAliyunAccountRepository {
       throw error
     }
   }
-}
-
-export async function assertStoredCredentialKeysAvailable(db: Pool, vault: CredentialVault): Promise<void> {
-  const [rows] = await db.query<(RowDataPacket & { key_id: string })[]>('SELECT DISTINCT key_id FROM domain_source_credentials')
-  if (rows.some(row => !vault.hasKey(row.key_id))) throw credentialsUnavailable()
 }
 
 export async function withSourceOperationLock<T>(db: Pool, sourceId: number, work: (connection: PoolConnection) => Promise<T>): Promise<T> {

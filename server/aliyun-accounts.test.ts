@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Pool } from 'mysql2/promise'
 import {
-  assertStoredCredentialKeysAvailable,
   FixedDnsProviderResolver,
   MySqlAliyunAccountRepository,
   MySqlDnsProviderResolver,
@@ -112,19 +111,6 @@ describe('Aliyun account repository', () => {
     expect(account).toMatchObject({ maskedAccessKeyId: '********', dnsManagementAvailable: false })
   })
 
-  it('checks only distinct stored key ids at startup', async () => {
-    const query = vi.fn(async () => [[{ key_id: 'v1' }], []])
-    await expect(assertStoredCredentialKeysAvailable({ query } as unknown as Pool, vault)).resolves.toBeUndefined()
-    expect(query).toHaveBeenCalledWith('SELECT DISTINCT key_id FROM domain_source_credentials')
-  })
-
-  it('rejects startup when a stored key is unavailable without exposing its id', async () => {
-    const db = { query: vi.fn(async () => [[{ key_id: 'retired-secret-key-name' }], []]) } as unknown as Pool
-    let caught: unknown
-    try { await assertStoredCredentialKeysAvailable(db, vault) } catch (error) { caught = error }
-    expect(caught).toMatchObject({ status: 503, code: 'CREDENTIALS_UNAVAILABLE' })
-    expect(String(caught)).not.toContain('retired-secret-key-name')
-  })
 })
 
 describe('DNS provider resolver', () => {

@@ -28,7 +28,7 @@ function duplicateError(): Error & { code: string; sqlMessage: string } {
 }
 
 function account(id: string, name: string, status: AliyunAccountSummary['status'] = 'connected'): AliyunAccountSummary {
-  return { id, name, status, maskedAccessKeyId: id === 'source-b' ? 'LTAI*****nt-b' : 'LTAI*****nt-a', domainCount: 0 }
+  return { id, name, status, maskedAccessKeyId: id === 'source-b' ? 'LTAI*****nt-b' : 'LTAI*****nt-a', dnsManagementAvailable: status === 'connected', domainCount: 0 }
 }
 
 interface StoredAccount {
@@ -78,20 +78,20 @@ function memoryRepository(initial: StoredAccount[] = []) {
     replaceCredentials: vi.fn(async (_connection: PoolConnection, id: number, envelope: CredentialEnvelope, _actorId: number | null) => {
       const row = required(id)
       row.credentials = vault.decrypt(envelope)
-      row.summary = { ...row.summary, maskedAccessKeyId: 'LTAI******nt-b', status: row.summary.status === 'disabled' ? 'disabled' : 'connected' }
+      row.summary = { ...row.summary, maskedAccessKeyId: 'LTAI******nt-b', status: row.summary.status === 'disabled' ? 'disabled' : 'connected', dnsManagementAvailable: row.summary.status !== 'disabled' }
       audits.push({ sourceId: row.summary.id, action: 'credentials_replaced' })
       return row.summary
     }),
     loadCredentials: vi.fn(async (_connection: PoolConnection, id: number) => required(id).credentials),
     setStatus: vi.fn(async (_connection: PoolConnection, id: number, status: 'connected' | 'disabled', _actorId: number | null) => {
       const row = required(id)
-      row.summary = { ...row.summary, status }
+      row.summary = { ...row.summary, status, dnsManagementAvailable: status === 'connected' }
       audits.push({ sourceId: row.summary.id, action: status === 'disabled' ? 'disabled' : 'enabled' })
       return row.summary
     }),
     recordTest: vi.fn(async (_connection: PoolConnection, id: number, _actorId: number | null) => {
       const row = required(id)
-      row.summary = { ...row.summary, status: row.summary.status === 'disabled' ? 'disabled' : 'connected' }
+      row.summary = { ...row.summary, status: row.summary.status === 'disabled' ? 'disabled' : 'connected', dnsManagementAvailable: row.summary.status !== 'disabled' }
       audits.push({ sourceId: row.summary.id, action: 'tested' })
       return row.summary
     }),

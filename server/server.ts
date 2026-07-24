@@ -6,13 +6,10 @@ import { assertDatabaseConfig, loadConfig } from './config.js'
 import { createDbPool } from './db.js'
 import { createSmtpSender } from './notifications/mailer.js'
 import { runMaintenanceJobs } from './jobs.js'
-import { CredentialVault } from './credential-vault.js'
-import { assertStoredCredentialKeysAvailable } from './aliyun-accounts.js'
 
 const config = loadConfig()
 assertDatabaseConfig(config)
 const db = createDbPool(config.mysqlUrl)
-await assertStoredCredentialKeysAvailable(db, new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId))
 const app = createApp({ db, config })
 const staticDir = resolve('dist')
 if (existsSync(staticDir)) {
