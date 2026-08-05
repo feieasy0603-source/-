@@ -105,15 +105,21 @@ function memoryRepository(initial: StoredAccount[] = []) {
   return { repository: repository as unknown as MySqlAliyunAccountRepository, methods: repository, rows, audits }
 }
 
-function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider(), localDomains: Array<Record<string, unknown>> = []) {
+function routeFixture(initial: StoredAccount[] = [], provider = dnsProvider(), localDomains: Array<Record<string, unknown>> = [], localRecords: Array<Record<string, unknown>> = []) {
   const memory = memoryRepository(initial)
   const lockEvents: string[] = []
   const connection = {
     query: vi.fn(async (sql: string, params?: unknown[]) => {
       if (sql.includes('GET_LOCK')) { lockEvents.push(`lock:${String(params?.[0])}`); return [[{ acquired: 1 }], []] }
       if (sql.includes('RELEASE_LOCK')) { lockEvents.push(`unlock:${String(params?.[0])}`); return [[{ released: 1 }], []] }
+      if (sql.includes('SELECT id, provider, status FROM domain_sources')) return [[{ id: Number(params?.[0]), provider: 'aliyun', status: 'connected' }], []]
+      if (sql.includes('FROM domains d') && sql.includes('JOIN domain_sources s')) return [localDomains, []]
+      if (sql.includes('SELECT remote_id FROM dns_records')) return [localRecords, []]
       return [[], []]
     }),
+    beginTransaction: vi.fn(async () => undefined),
+    commit: vi.fn(async () => undefined),
+    rollback: vi.fn(async () => undefined),
     release: vi.fn(),
     destroy: vi.fn(),
   } as unknown as PoolConnection
@@ -275,6 +281,46 @@ describe('Aliyun domain source routes', () => {
     expect(fixture.methods.internalId).toHaveBeenCalledWith('source-a')
     expect(fixture.providers.withSourceProvider).toHaveBeenCalledWith(11, expect.any(Function))
     expect(fixture.db.getConnection).not.toHaveBeenCalled()
+  })
+
+  it('reconciles restored DNS records by remote ID without clearing namespace ownership', async () => {
+    const provider = dnsProvider()
+    provider.listZones.mockResolvedValue([{ remoteId: 'zone-restored', name: 'restored.example' }])
+    provider.listRecords.mockResolvedValue([
+      { remoteId: 'record-owned', type: 'TXT', host: 'app', value: 'remote-value', ttl: 300, priority: 10 },
+      { remoteId: 'record-root', type: 'A', host: '@', value: '192.0.2.8', ttl: 600 },
+    ])
+    const fixture = routeFixture(
+      [{ internalId: 11, summary: account('source-a', 'Production'), credentials: { accessKeyId: 'LTAI-account-a', accessKeySecret: 'secret-a' } }],
+      provider,
+      [{ id: 106, source_id: 11, remote_id: 'zone-restored', name: 'restored.example', provider: 'aliyun', source_name: 'Production', removed_at: new Date() }],
+      [{ remote_id: 'record-owned' }, { remote_id: 'record-removed' }],
+    )
+
+    const response = await fixture.admin().post('/api/domain-sources/aliyun/source-a/import').send({ remoteIds: ['zone-restored'] })
+
+    expect(response.status).toBe(200)
+    expect(fixture.connection.query).toHaveBeenCalledWith('SELECT remote_id FROM dns_records WHERE domain_id=? FOR UPDATE', [106])
+    const writes = fixture.connection.query.mock.calls as Array<[string, unknown[] | undefined]>
+    const recordUpserts = writes.filter(([sql]) => sql.startsWith('INSERT INTO dns_records'))
+    expect(recordUpserts).toHaveLength(2)
+    const upsertSql = recordUpserts[0][0]
+    expect(upsertSql).toContain('namespace_id, created_by_user_id')
+    expect(upsertSql).toContain("NULL, NULL) ON DUPLICATE KEY UPDATE type=VALUES(type)")
+    expect(upsertSql).not.toContain('public_id=VALUES')
+    expect(upsertSql).not.toContain('namespace_id=VALUES')
+    expect(upsertSql).not.toContain('created_by_user_id=VALUES')
+    expect(recordUpserts[0][1]).toEqual([expect.stringMatching(/^record-/), 106, 'record-owned', 'TXT', 'app', 'remote-value', 300, 10])
+    expect(recordUpserts[1][1]).toEqual([expect.stringMatching(/^record-/), 106, 'record-root', 'A', '@', '192.0.2.8', 600, null])
+    expect(writes).toContainEqual([
+      'DELETE FROM dns_records WHERE domain_id=? AND remote_id IN (?)',
+      [106, 'record-removed'],
+    ])
+    expect(writes).not.toContainEqual(['DELETE FROM dns_records WHERE domain_id=?', [106]])
+    expect(writes).toContainEqual([
+      'UPDATE domains SET record_count=(SELECT COUNT(*) FROM dns_records WHERE domain_id=?) WHERE id=?',
+      [106, 106],
+    ])
   })
 
   it.each([

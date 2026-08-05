@@ -26,6 +26,18 @@ describe('platform state transitions', () => {
     expect(next.domains.find(item => item.id === 'domain-5')?.status).toBe('available')
   })
 
+  it('keeps domain record counts in sync with compact DNS changes', () => {
+    const state = createDemoState()
+    const domain = state.domains[0]
+    const record = { ...state.records.find(item => item.domainId === domain.id)!, id: 'record-compact-change', remoteId: 'remote-compact-change' }
+    const saved = reduceState(state, { type: 'save-record', record, recordCount: 9 })
+    const deleted = reduceState(saved, { type: 'delete-record', recordId: record.id, domainId: domain.id, recordCount: 8 })
+
+    expect(saved.domains.find(item => item.id === domain.id)?.recordCount).toBe(9)
+    expect(deleted.domains.find(item => item.id === domain.id)?.recordCount).toBe(8)
+    expect(deleted.records.some(item => item.id === record.id)).toBe(false)
+  })
+
   it('falls back to demo state when persisted JSON is corrupt', () => {
     const storage = { getItem: () => '{broken', setItem: () => undefined }
     expect(loadState(storage).domains.length).toBeGreaterThan(0)

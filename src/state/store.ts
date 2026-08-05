@@ -58,12 +58,15 @@ export function reduceState(state: PlatformState, action: PlatformAction): Platf
   if (action.type === 'save-record') {
     const exists = state.records.some(item => item.id === action.record.id)
     const records: DnsRecord[] = exists ? state.records.map(item => item.id === action.record.id ? action.record : item) : [action.record, ...state.records]
-    return { ...state, records, activities: [activity('dns', 'DNS 记录已保存', `${action.record.host} ${action.record.type}`), ...state.activities] }
+    const domains = state.domains.map(domain => domain.id === action.record.domainId ? { ...domain, recordCount: action.recordCount ?? (exists ? domain.recordCount : domain.recordCount + 1) } : domain)
+    return { ...state, records, domains, activities: [activity('dns', 'DNS 记录已保存', `${action.record.host} ${action.record.type}`), ...state.activities] }
   }
 
   if (action.type === 'delete-record') {
     const target = state.records.find(item => item.id === action.recordId)
-    return { ...state, records: state.records.filter(item => item.id !== action.recordId), activities: target ? [activity('dns', 'DNS 记录已删除', `${target.host} ${target.type}`), ...state.activities] : state.activities }
+    const domainId = action.domainId ?? target?.domainId
+    const domains = domainId ? state.domains.map(domain => domain.id === domainId ? { ...domain, recordCount: action.recordCount ?? Math.max(0, domain.recordCount - (target ? 1 : 0)) } : domain) : state.domains
+    return { ...state, records: state.records.filter(item => item.id !== action.recordId), domains, activities: target ? [activity('dns', 'DNS 记录已删除', `${target.host} ${target.type}`), ...state.activities] : state.activities }
   }
 
   if (action.type === 'update-plan') {
@@ -91,7 +94,8 @@ export function loadState(storage: StorageLike = window.localStorage): PlatformS
       || !Number.isFinite(dashboard.expiredSubscriptionCount)
       || !Number.isFinite(dashboard.confirmedRevenue)
     ) throw new Error('invalid state')
-    return parsed
+    const errorDomainCount = Number.isFinite(dashboard.errorDomainCount) ? dashboard.errorDomainCount : dashboard.errorDomains.length
+    return { ...parsed, dashboard: { ...dashboard, errorDomainCount } }
   } catch {
     return createDemoState()
   }

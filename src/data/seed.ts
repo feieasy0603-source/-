@@ -3,8 +3,8 @@ import type { PlatformState } from '../domain/types'
 export function createDemoState(): PlatformState {
   return {
     plans: [
-      { id: 'subdomain', name: '二级域名解析', description: '适合单一业务入口或活动站点', monthlyPrice: 6, yearlyPrice: 60, recordLimit: 10 },
-      { id: 'root', name: '主域名解析', description: '完整管理主域名与全部子域名', monthlyPrice: 29, yearlyPrice: 299, recordLimit: 100 },
+      { id: 'plan-subdomain', kind: 'subdomain', name: '二级域名解析', description: '适合单一业务入口或活动站点', monthlyPrice: 6, yearlyPrice: 60, recordLimit: 10, maxHostDepth: null, status: 'active', sortOrder: 10 },
+      { id: 'plan-root', kind: 'root', name: '主域名解析', description: '完整管理主域名与全部子域名', monthlyPrice: 29, yearlyPrice: 299, recordLimit: 100, maxHostDepth: null, status: 'active', sortOrder: 20 },
     ],
     customers: [
       { id: 'customer-1', name: '陈屿', company: '杭州澄行科技', email: 'chenyu@example.com', phone: '138 0000 1628', status: 'active', createdAt: '2026-02-18' },
@@ -64,6 +64,7 @@ export function createDemoState(): PlatformState {
       expiringSubscriptionCount: 1,
       expiredSubscriptionCount: 0,
       confirmedRevenue: 677,
+      errorDomainCount: 1,
       errorDomains: ['cloudnote.cn'],
     },
   }

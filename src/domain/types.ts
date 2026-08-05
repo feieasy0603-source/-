@@ -6,14 +6,19 @@ export type OrderStatus = 'pending' | 'review' | 'active' | 'cancelled'
 export type SubscriptionStatus = 'active' | 'expiring' | 'expired'
 export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'CAA'
 export type DomainRemovalDnsAction = 'preserve' | 'delete'
+export interface DomainRemovalResult { queued: boolean; operationId?: string; message?: string }
 
 export interface Plan {
-  id: PlanKind
+  id: string
+  kind: PlanKind
   name: string
   description: string
   monthlyPrice: number
   yearlyPrice: number
-  recordLimit: number
+  recordLimit: number | null
+  maxHostDepth: number | null
+  status: 'active' | 'disabled'
+  sortOrder: number
 }
 
 export interface Customer {
@@ -24,6 +29,22 @@ export interface Customer {
   phone: string
   status: 'active' | 'paused'
   createdAt: string
+  domainCount?: number
+  orderCount?: number
+  adminIdentity?: boolean
+}
+
+export interface AuditLog {
+  id: number
+  actorType: 'user' | 'admin' | 'system'
+  actorLabel: string
+  customerId?: string
+  customerName?: string
+  action: string
+  resourceType: string
+  resourceId?: string
+  detail?: Record<string, unknown> | string | null
+  createdAt: string
 }
 
 export interface DomainAsset {
@@ -32,6 +53,7 @@ export interface DomainAsset {
   name: string
   status: 'available' | 'assigned' | 'syncing' | 'error'
   customerId?: string
+  customerCompany?: string
   subscriptionId?: string
   recordCount: number
   syncedAt: string
@@ -39,6 +61,10 @@ export interface DomainAsset {
   sourceName?: string
   sourceProvider?: 'aliyun' | 'manual'
   sourceStatus?: 'connected' | 'error' | 'disabled'
+  removalStatus?: 'pending' | 'processing'
+  removalLastError?: string
+  orderCount?: number
+  subscriptionCount?: number
 }
 
 export interface AliyunAccount {
@@ -74,6 +100,8 @@ export interface Order {
   domainId: string
   serviceName: string
   plan: PlanKind
+  planId?: string
+  planName?: string
   cycle: BillingCycle
   amount: number
   source: OrderSource
@@ -81,6 +109,35 @@ export interface Order {
   createdAt: string
   paymentProof?: string
   renewalOf?: string
+  customerName?: string
+  customerCompany?: string
+  domainName?: string
+}
+
+export interface PageResult<T> {
+  items: T[]
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+
+export type DnsOperationStatus = 'processing' | 'dispatching' | 'remote_applied' | 'succeeded' | 'failed' | 'reconcile_required' | 'reconciling' | 'manual_review'
+
+export interface DnsOperationSummary {
+  id: string
+  domainId: string
+  domainName: string
+  action: 'create' | 'update' | 'delete'
+  recordId: string
+  scope?: 'admin' | 'namespace' | 'root_grant'
+  status: DnsOperationStatus
+  attempts: number
+  reconcileAttempts: number
+  lastError?: string
+  createdAt: string
+  updatedAt: string
+  nextReconcileAt?: string
 }
 
 export interface Subscription {
@@ -130,6 +187,7 @@ export interface DashboardSummary {
   expiringSubscriptionCount: number
   expiredSubscriptionCount: number
   confirmedRevenue: number
+  errorDomainCount: number
   errorDomains: string[]
 }
 
@@ -149,6 +207,7 @@ export interface AdminOrderInput {
   customerId: string
   domainId: string
   plan: PlanKind
+  planId?: string
   cycle: BillingCycle
   prefix?: string
   amount?: number
@@ -158,9 +217,41 @@ export interface PaymentCapabilities {
   paymentMethods: Array<'alipay' | 'offline'>
 }
 
-export interface PortalDomain { id: string; name: string; status: string; monthlyPrice: number; yearlyPrice: number; rootMonthlyPrice: number; rootYearlyPrice: number }
+export interface SiteSettings {
+  brandName: string
+  brandMark: string
+  adminTitle: string
+  portalTitle: string
+  faviconUrl: string
+  themeMode: 'light' | 'dark'
+}
+
+export interface EmailSettings {
+  host: string
+  port: number
+  secure: boolean
+  user: string
+  from: string
+  passwordConfigured: boolean
+  source: 'database' | 'environment'
+}
+
+export interface NotificationTemplate {
+  key: string
+  name: string
+  subject: string
+  body: string
+  enabled: boolean
+  variables: string[]
+  updatedAt?: string
+}
+
+export interface NotificationAdminSettings { settings: EmailSettings; templates: NotificationTemplate[] }
+
+export interface PortalDomain { id: string; name: string; status: string; monthlyPrice?: number; yearlyPrice?: number; rootMonthlyPrice?: number; rootYearlyPrice?: number }
 export interface PortalOrder { id: string; number: string; serviceName: string; cycle: BillingCycle; amount: number; status: OrderStatus; paymentMethod?: 'alipay' | 'offline'; paymentStatus?: 'unpaid' | 'pending' | 'paid' | 'failed' | 'refunded'; reservationExpiresAt?: string; paymentProof?: string; createdAt?: string }
 export interface PortalNamespace { id: string; domainId: string; prefix: string; fqdn: string; status: string; expiresAt?: string; autoRenew: boolean }
+export interface PortalDnsResource { key: string; sourceId: string; kind: 'namespace' | 'grant'; fqdn: string; status: string; expiresAt?: string; autoRenew: boolean }
 export interface PortalRecord { id: string; type: DnsRecordType; host: string; value: string; ttl: number; priority?: number; enabled?: boolean; updatedAt?: string }
 export interface RootGrant { id: string; domainId?: string; domainName: string; customerId?: string; customerName?: string; status: 'requested' | 'approved' | 'active' | 'rejected' | 'suspended' | 'revoked'; useCase: string; contact: string; cycle?: BillingCycle; paymentMethod?: 'alipay' | 'offline'; createdAt?: string; reviewedAt?: string }
 
@@ -169,7 +260,7 @@ export type PlatformAction =
   | { type: 'submit-proof'; orderId: string; proof: string }
   | { type: 'confirm-payment'; orderId: string }
   | { type: 'toggle-renewal'; subscriptionId: string }
-  | { type: 'save-record'; record: DnsRecord }
-  | { type: 'delete-record'; recordId: string }
-  | { type: 'update-plan'; plan: PlanKind; monthlyPrice: number; yearlyPrice: number }
+  | { type: 'save-record'; record: DnsRecord; recordCount?: number }
+  | { type: 'delete-record'; recordId: string; domainId?: string; recordCount?: number }
+  | { type: 'update-plan'; plan: string; monthlyPrice: number; yearlyPrice: number }
   | { type: 'reset'; state: PlatformState }

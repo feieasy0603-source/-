@@ -8,9 +8,10 @@ import { MySqlPaymentRepository } from '../payment/mysql.js'
 type PortalRequest = Request & { customerId?: number }
 function owner(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
 
-export function portalCapabilityRoutes(alipayAvailable: boolean) {
+export function portalCapabilityRoutes(db: Pool | null, alipayAvailable: boolean) {
   const router = createRouter()
   router.get('/capabilities', (_request, response) => response.json({ paymentMethods: paymentMethods(alipayAvailable) }))
+  router.get('/plans', async (_request, response, next) => { try { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); const [rows] = await db.query<RowDataPacket[]>("SELECT public_id AS id, kind, name, description, monthly_price AS monthlyPrice, yearly_price AS yearlyPrice, record_limit AS recordLimit, max_host_depth AS maxHostDepth, status, sort_order AS sortOrder FROM plans WHERE status='active' ORDER BY sort_order, id"); response.json(rows.map(row => ({ ...row, monthlyPrice: Number(row.monthlyPrice), yearlyPrice: Number(row.yearlyPrice), recordLimit: row.recordLimit === null ? null : Number(row.recordLimit), maxHostDepth: row.maxHostDepth === null ? null : Number(row.maxHostDepth), sortOrder: Number(row.sortOrder) }))) } catch (error) { next(error) } })
   return router
 }
 

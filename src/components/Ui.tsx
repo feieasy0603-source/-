@@ -16,10 +16,11 @@ const badgeLabels: Record<string, string> = {
   expiring: '即将到期', expired: '已到期', paused: '已暂停', customer: '客户自助', admin: '后台代客', renewal: '自动续费',
   requested: '待审批', approved: '待付款', rejected: '已拒绝', suspended: '已暂停', revoked: '已回收', reserved: '已锁定', released: '已释放',
   connected: '已连接', disabled: '已停用', eligible: '可导入', imported: '已导入', legacy: '可重连', conflict: '来源冲突',
+  reconcile_required: '待自动对账', reconciling: '对账中', manual_review: '需人工检查', dispatching: '远端执行中', remote_applied: '待本地收敛', succeeded: '已收敛', failed: '可重试',
 }
 
 export function Badge({ value, children }: { value: string; children?: ReactNode }) {
-  const tone = ['active', 'assigned', 'connected', 'eligible'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved', 'legacy'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked', 'disabled', 'conflict'].includes(value) ? 'danger' : 'neutral'
+  const tone = ['active', 'assigned', 'connected', 'eligible', 'succeeded'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved', 'legacy', 'reconcile_required', 'reconciling', 'dispatching', 'remote_applied'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked', 'disabled', 'conflict', 'manual_review'].includes(value) ? 'danger' : 'neutral'
   return <span className={`badge badge--${tone}`}>{children ?? badgeLabels[value] ?? value}</span>
 }
 
@@ -70,4 +71,9 @@ export function Toast({ message, onClose }: { message: string; onClose: () => vo
 
 export function Field({ label, error, children, hint }: { label: string; error?: string; children: ReactNode; hint?: string }) {
   return <label className="field"><span className="field__label">{label}</span>{children}{error ? <span className="field__error">{error}</span> : hint ? <span className="field__hint">{hint}</span> : null}</label>
+}
+
+export function Pagination({ page, totalPages, total, onPageChange }: { page: number; totalPages: number; total: number; onPageChange: (page: number) => void }) {
+  if (totalPages <= 1) return total ? <div className="pagination pagination--single"><span>共 {total} 条</span></div> : null
+  return <nav className="pagination" aria-label="分页"><span>共 {total} 条 · 第 {page} / {totalPages} 页</span><div><Button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>上一页</Button><Button type="button" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>下一页</Button></div></nav>
 }

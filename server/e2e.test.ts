@@ -11,10 +11,11 @@ import { loadConfig, type ServerConfig } from './config.js'
 import { CredentialVault } from './credential-vault.js'
 import { createDbPool } from './db.js'
 import { ApiError } from './errors.js'
-import { runMaintenanceJobs } from './jobs.js'
+import { runDomainRemovalJobs, runMaintenanceJobs } from './jobs.js'
 import { runMigrationStatements } from './migration-runner.js'
 import { signAlipayFields } from './payment/alipay.js'
 import type { DnsProvider, DnsProviderResolver, RecordPayload, RemoteRecord, RemoteZone } from './provider.js'
+import { reconcileDnsOperation } from './dns-reconciliation.js'
 
 class MemoryDnsProvider implements DnsProvider {
   records: RemoteRecord[] = []
@@ -30,6 +31,12 @@ function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
   return { promise, resolve }
+}
+
+let dnsKeySequence = 0
+function dnsKey(label = 'request'): string {
+  dnsKeySequence += 1
+  return `e2e-${label}-${String(dnsKeySequence).padStart(4, '0')}`
 }
 
 const baseConfig = loadConfig()
@@ -49,6 +56,14 @@ async function migrate(db: Pool, selectedFiles?: string[]) {
     try { await runMigrationStatements(connection, file, sql) }
     finally { connection.release() }
   }
+}
+
+async function createActiveFixtureSubscription(input: { tag: string; domainId: string; customerId: number; serviceName: string; kind: 'subdomain' | 'root' }) {
+  const [plans] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT id FROM plans WHERE kind=? AND status='active' ORDER BY sort_order, id LIMIT 1", [input.kind])
+  const [order] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, amount, source, status, payment_method, payment_status) VALUES (?, ?, ?, (SELECT id FROM domains WHERE public_id=?), ?, ?, ?, 'monthly', 1, 'admin', 'active', 'offline', 'paid')", [`order-fixture-${input.tag}`, `DNSFIXTURE${input.tag.toUpperCase().replace(/[^A-Z0-9]/g, '')}`, input.customerId, input.domainId, input.serviceName, input.kind, plans[0].id])
+  const [subscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, status, started_at, expires_at, auto_renew) VALUES (?, ?, ?, (SELECT id FROM domains WHERE public_id=?), ?, ?, ?, 'monthly', 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL 1 MONTH), FALSE)", [`subscription-fixture-${input.tag}`, order.insertId, input.customerId, input.domainId, input.serviceName, input.kind, plans[0].id])
+  if (input.kind === 'root') await pool.query('UPDATE domains SET customer_id=?, subscription_id=? WHERE public_id=?', [input.customerId, subscription.insertId, input.domainId])
+  return { orderId: order.insertId, subscriptionId: subscription.insertId, planId: plans[0].id }
 }
 
 describe.sequential('MySQL-backed portal workflow', () => {
@@ -74,6 +89,22 @@ describe.sequential('MySQL-backed portal workflow', () => {
   }, 30_000)
 
   afterAll(async () => { if (pool) await pool.end(); const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.end() })
+
+  it('lets an administrator use the customer portal and switch to administration without another login', async () => {
+    const unified = request.agent(app)
+    const login = await unified.post('/api/portal/auth/login').send({ email: config.adminEmail, password: config.adminPassword })
+
+    expect(login.status).toBe(200)
+    expect(login.body.user).toMatchObject({ email: config.adminEmail, canAccessAdmin: true })
+    expect(login.headers['set-cookie']).toEqual(expect.arrayContaining([
+      expect.stringContaining('chengyu_portal_session='),
+      expect.stringContaining('chengyu_session='),
+    ]))
+    expect((await unified.get('/api/portal/me')).body.user).toMatchObject({ email: config.adminEmail, canAccessAdmin: true })
+    expect((await unified.get('/api/me')).status).toBe(200)
+    const [users] = await pool.query<(mysql.RowDataPacket & { admin_id: number | null; status: string; verified: number })[]>('SELECT admin_id, status, email_verified_at IS NOT NULL AS verified FROM users WHERE email=?', [config.adminEmail])
+    expect(users).toEqual([expect.objectContaining({ admin_id: expect.any(Number), status: 'active', verified: 1 })])
+  })
 
   it('imports selected zones, reconnects legacy rows, and reports conflicts without auto-importing', async () => {
     dns.zones = [
@@ -242,7 +273,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
     expect((await admin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
     expect((await first.get('/api/me')).status).toBe(401)
-    expect((await admin.get('/api/portal/me')).status).toBe(401)
+    expect((await admin.get('/api/portal/me')).body.user).toMatchObject({ email: config.adminEmail, canAccessAdmin: true })
 
     expect((await first.get('/api/portal/domains/domain-1/availability?prefix=Shop')).body.available).toBe(true)
     const created = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'Shop', cycle: 'monthly', paymentMethod: 'offline' })
@@ -253,14 +284,14 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect(reviewedOrder[0].has_review_hold).toBe(1)
     expect((await admin.post(`/api/orders/${orderId}/payment-confirm`).send()).status).toBe(200)
 
-    const namespace = (await first.get('/api/portal/domains/namespaces/mine')).body[0]
+    const namespace = (await first.get('/api/portal/domains/namespaces/mine')).body.items[0]
     expect(namespace).toMatchObject({ fqdn: 'shop.example.com', status: 'active', autoRenew: true })
     expect((await first.patch(`/api/portal/domains/namespaces/${namespace.id}/renewal`).send({ enabled: false })).status).toBe(200)
-    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 })).status).toBe(201)
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).set('Idempotency-Key', dnsKey('namespace-create')).send({ type: 'A', host: 'www', value: '192.0.2.10', ttl: 600 })).status).toBe(201)
     expect(dns.records.at(-1)?.host).toBe('www.shop')
-    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'TXT', host: '*', value: 'wildcard', ttl: 600 })).status).toBe(201)
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).set('Idempotency-Key', dnsKey('namespace-create')).send({ type: 'TXT', host: '*', value: 'wildcard', ttl: 600 })).status).toBe(201)
     expect(dns.records.at(-1)?.host).toBe('*.shop')
-    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).send({ type: 'TXT', host: '_sip._tcp', value: 'service', ttl: 600 })).status).toBe(201)
+    expect((await first.post(`/api/portal/domains/namespaces/${namespace.id}/records`).set('Idempotency-Key', dnsKey('namespace-create')).send({ type: 'TXT', host: '_sip._tcp', value: 'service', ttl: 600 })).status).toBe(201)
     expect(dns.records.at(-1)?.host).toBe('_sip._tcp.shop')
 
     const conflictingGrant = await first.post('/api/portal/root-grants').send({ domainId: 'domain-1', useCase: '整域管理', contact: 'first@example.com' })
@@ -271,15 +302,20 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect(grantResponse.status).toBe(201); const grantId = grantResponse.body.grant.id
     expect((await admin.patch(`/api/root-grants/${grantId}`).send({ action: 'approve' })).status).toBe(200)
     expect((await second.post('/api/portal/root-grants').send({ domainId: 'domain-2', useCase: '其他业务', contact: 'second@example.com', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
-    const rootOrder = (await first.get('/api/portal/domains/orders/mine')).body.find((item: { serviceName: string; status: string }) => item.serviceName === 'exclusive.test' && item.status === 'pending')
+    const rootOrder = (await first.get('/api/portal/domains/orders/mine')).body.items.find((item: { serviceName: string; status: string }) => item.serviceName === 'exclusive.test' && item.status === 'pending')
     expect(rootOrder).toBeTruthy()
     expect((await first.post(`/api/portal/domains/orders/${rootOrder.id}/offline-proof`).send({ proof: 'root domain transfer' })).status).toBe(200)
     expect((await admin.post(`/api/orders/${rootOrder.id}/payment-confirm`).send()).status).toBe(200)
-    expect((await first.post(`/api/portal/root-grants/${grantId}/records`).send({ type: 'TXT', host: '@', value: 'verified', ttl: 600 })).status).toBe(201)
-    const blockedAvailability = await second.get('/api/portal/domains/domain-2/availability?prefix=other')
-    expect(blockedAvailability.status).toBe(409)
-    expect(blockedAvailability.body.error.code).toBe('ROOT_DOMAIN_OCCUPIED')
-    expect((await second.post('/api/portal/domains/orders').send({ domainId: 'domain-2', prefix: 'other', cycle: 'monthly', paymentMethod: 'offline' })).status).toBe(409)
+    const activeResources = (await first.get('/api/portal/domains/resources/mine')).body.items
+    expect(activeResources.find((item: { fqdn: string }) => item.fqdn === 'shop.example.com')).toMatchObject({ kind: 'namespace', expiresAt: expect.any(String) })
+    expect(activeResources.find((item: { fqdn: string }) => item.fqdn === 'exclusive.test')).toMatchObject({ kind: 'grant', expiresAt: expect.any(String) })
+    expect((await first.post(`/api/portal/root-grants/${grantId}/records`).set('Idempotency-Key', dnsKey('grant-create')).send({ type: 'TXT', host: '@', value: 'verified', ttl: 600 })).status).toBe(201)
+    const sharedAvailability = await second.get('/api/portal/domains/domain-2/availability?prefix=other')
+    expect(sharedAvailability.status).toBe(200)
+    expect(sharedAvailability.body.available).toBe(true)
+    const sharedOrder = await second.post('/api/portal/domains/orders').send({ domainId: 'domain-2', prefix: 'other', cycle: 'monthly', paymentMethod: 'offline' })
+    expect(sharedOrder.status).toBe(201)
+    expect((await admin.post(`/api/orders/${sharedOrder.body.order.id}/cancel`).send()).status).toBe(200)
 
     const alipayOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'pay', cycle: 'monthly', paymentMethod: 'alipay' })
     const fields = { app_id: config.alipayAppId!, out_trade_no: alipayOrder.body.order.number, trade_no: '2026072122000001', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
@@ -308,6 +344,107 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect([...new Set(notifications.map(item => item.template))]).toEqual(expect.arrayContaining(['order_created', 'offline_payment_confirmed', 'payment_success', 'grant_updated', 'expiry_reminder']))
   }, 30_000)
 
+  it('creates a custom unlimited plan, exposes it to the portal, and binds the selected plan to an order', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-custom-plan',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-custom-plan','custom-plan.test','available')")
+    let planId = ''
+    let orderId = ''
+    try {
+      const created = await admin.post('/api/plans').send({ kind: 'subdomain', name: '无限三级套餐', description: '自定义套餐测试', monthlyPrice: 12.34, yearlyPrice: 123.4, recordLimit: null, maxHostDepth: 2, status: 'active', sortOrder: 5 })
+      expect(created.status).toBe(201)
+      const plan = created.body.plans.find((item: { name: string }) => item.name === '无限三级套餐')
+      expect(plan).toMatchObject({ kind: 'subdomain', monthlyPrice: 12.34, yearlyPrice: 123.4, recordLimit: null, maxHostDepth: 2, status: 'active', sortOrder: 5 })
+      planId = plan.id
+
+      const portalPlans = await first.get('/api/portal/plans')
+      expect(portalPlans.status).toBe(200)
+      expect(portalPlans.body).toContainEqual(expect.objectContaining({ id: planId, recordLimit: null, maxHostDepth: 2 }))
+
+      const disposableCreated = await admin.post('/api/plans').send({ kind: 'root', name: '临时可删除套餐', description: '未使用套餐', monthlyPrice: 1, yearlyPrice: 10, recordLimit: 1, maxHostDepth: 0, status: 'disabled', sortOrder: 999 })
+      const disposable = disposableCreated.body.plans.find((item: { name: string }) => item.name === '临时可删除套餐')
+      const deleted = await admin.delete(`/api/plans/${disposable.id}`)
+      expect(deleted.status).toBe(200)
+      expect(deleted.body.plans.some((item: { id: string }) => item.id === disposable.id)).toBe(false)
+
+      const order = await admin.post('/api/orders?compact=1').send({ customerId: customers[0].public_id, domainId: 'domain-custom-plan', plan: 'subdomain', planId, prefix: 'tenant', cycle: 'monthly' })
+      expect(order.status).toBe(201)
+      expect(order.body.order).toMatchObject({ serviceName: 'tenant.custom-plan.test', amount: 12.34, status: 'review' })
+      orderId = order.body.order.id
+      const [bound] = await pool.query<(mysql.RowDataPacket & { plan_public_id: string })[]>('SELECT p.public_id AS plan_public_id FROM orders o JOIN plans p ON p.id=o.plan_id WHERE o.public_id=?', [orderId])
+      expect(bound).toEqual([{ plan_public_id: planId }])
+
+      const blockedDelete = await admin.delete(`/api/plans/${planId}`)
+      expect([blockedDelete.status, blockedDelete.body.error.code]).toEqual([409, 'PLAN_IN_USE'])
+
+      const changedKind = await admin.patch(`/api/plans/${planId}`).send({ ...plan, kind: 'root' })
+      expect([changedKind.status, changedKind.body.error.code]).toEqual([409, 'PLAN_KIND_IMMUTABLE'])
+      expect((await admin.post(`/api/orders/${orderId}/cancel?compact=1`).send()).status).toBe(200)
+    } finally {
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-custom-plan')")
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-custom-plan')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-custom-plan'")
+      if (planId) await pool.query('DELETE FROM plans WHERE public_id=?', [planId])
+    }
+  })
+
+  it('persists public branding while restricting updates to administrators', async () => {
+    const original = (await request(app).get('/api/site-settings')).body
+    const customized = { ...original, brandName: '星河 DNS', brandMark: '星', adminTitle: '星河 DNS 管理端', portalTitle: '星河 DNS 客户门户', faviconUrl: '/custom.ico', themeMode: 'dark' }
+    try {
+      expect((await first.put('/api/site-settings').send(customized)).status).toBe(401)
+      const saved = await admin.put('/api/site-settings').send(customized)
+      expect(saved.status).toBe(200)
+      expect(saved.body).toEqual(customized)
+      expect((await request(app).get('/api/site-settings')).body).toEqual(customized)
+      const invalid = await admin.put('/api/site-settings').send({ ...customized, faviconUrl: 'javascript:alert(1)' })
+      expect([invalid.status, invalid.body.error.code]).toEqual([400, 'INVALID_SITE_SETTINGS'])
+      const invalidTheme = await admin.put('/api/site-settings').send({ ...customized, themeMode: 'system' })
+      expect([invalidTheme.status, invalidTheme.body.error.code]).toEqual([400, 'INVALID_SITE_SETTINGS'])
+    } finally {
+      await admin.put('/api/site-settings').send(original)
+    }
+  })
+
+  it('caps concurrent verification guesses at five database attempts', async () => {
+    const email = 'verification-race@example.com'
+    const verificationAgent = request.agent(app)
+    try {
+      expect((await verificationAgent.post('/api/portal/auth/register').send({ email, password: 'correct horse battery staple' })).status).toBe(201)
+      const [usersBeforeVerification] = await pool.query<(mysql.RowDataPacket & { count: number })[]>('SELECT COUNT(*) AS count FROM users WHERE email=?', [email])
+      expect(Number(usersBeforeVerification[0].count)).toBe(0)
+      const validCode = codes.get(`${email}:verify_email`)!; const invalidCode = validCode === '000000' ? '999999' : '000000'
+      const guesses = await Promise.all(Array.from({ length: 10 }, () => request(app).post('/api/portal/auth/verify-email').set('X-Forwarded-For', '198.51.100.41').send({ email, code: invalidCode })))
+      expect(guesses.every(response => response.status === 400)).toBe(true)
+      const [attempts] = await pool.query<(mysql.RowDataPacket & { attempts: number })[]>('SELECT attempts FROM pending_registrations WHERE email=?', [email])
+      expect(attempts[0].attempts).toBe(5)
+      const valid = await request(app).post('/api/portal/auth/verify-email').set('X-Forwarded-For', '198.51.100.42').send({ email, code: validCode })
+      expect([valid.status, valid.body.error.code]).toEqual([400, 'CODE_ATTEMPTS_EXCEEDED'])
+    } finally {
+      await pool.query('DELETE FROM pending_registrations WHERE email=?', [email])
+      codes.delete(`${email}:verify_email`)
+    }
+  })
+
+  it('creates the customer only after email verification and supports resending the code', async () => {
+    const email = 'verified-registration@example.com'
+    try {
+      const registered = await request(app).post('/api/portal/auth/register').set('X-Forwarded-For', '198.51.100.60').send({ email, password: 'passw0rd' })
+      expect([registered.status, registered.body.message]).toEqual([201, '验证码已发送，验证通过后才会创建账号'])
+      const [before] = await pool.query<(mysql.RowDataPacket & { users: number; customers: number })[]>('SELECT (SELECT COUNT(*) FROM users WHERE email=?) AS users, (SELECT COUNT(*) FROM customers WHERE email=?) AS customers', [email, email])
+      expect({ users: Number(before[0].users), customers: Number(before[0].customers) }).toEqual({ users: 0, customers: 0 })
+
+      expect((await request(app).post('/api/portal/auth/resend-verification').set('X-Forwarded-For', '198.51.100.60').send({ email })).status).toBe(202)
+      const verified = await request(app).post('/api/portal/auth/verify-email').set('X-Forwarded-For', '198.51.100.60').send({ email, code: codes.get(`${email}:verify_email`) })
+      expect([verified.status, verified.body.user.status]).toEqual([200, 'active'])
+      const [after] = await pool.query<(mysql.RowDataPacket & { users: number; customers: number; pending: number })[]>('SELECT (SELECT COUNT(*) FROM users WHERE email=?) AS users, (SELECT COUNT(*) FROM customers WHERE email=?) AS customers, (SELECT COUNT(*) FROM pending_registrations WHERE email=?) AS pending', [email, email, email])
+      expect({ users: Number(after[0].users), customers: Number(after[0].customers), pending: Number(after[0].pending) }).toEqual({ users: 1, customers: 1, pending: 0 })
+    } finally {
+      await pool.query('DELETE FROM pending_registrations WHERE email=?', [email])
+      await pool.query('DELETE FROM customers WHERE email=?', [email])
+      codes.delete(`${email}:verify_email`)
+    }
+  })
+
   it('hides a removed domain from inventory and new sales while preserving history', async () => {
     const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
     if (!customers[0]) {
@@ -326,7 +463,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
       expect(bootstrap.domains.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(false)
       expect(bootstrap.orders.some((order: { domainId: string }) => order.domainId === 'domain-1')).toBe(true)
       expect(bootstrap.subscriptions.some((subscription: { domainId: string }) => subscription.domainId === 'domain-1')).toBe(true)
-      expect((await first.get('/api/portal/domains')).body.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(false)
+      expect((await first.get('/api/portal/domains')).body.items.some((domain: { id: string }) => domain.id === 'domain-1')).toBe(false)
 
       const staleOrder = await admin.post('/api/orders').send({
         customerId: 'customer-1', domainId: 'domain-1', plan: 'root', cycle: 'monthly',
@@ -336,6 +473,29 @@ describe.sequential('MySQL-backed portal workflow', () => {
     } finally {
       await pool.query("UPDATE domains SET removed_at=NULL WHERE public_id='domain-1'")
     }
+  })
+
+  it('lets administrators suspend, reactivate, audit, and safely delete customers', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    const customerId = customers[0].public_id
+
+    expect((await admin.patch(`/api/customers/${customerId}/status`).send({ status: 'paused' })).status).toBe(200)
+    expect((await first.get('/api/portal/me')).status).toBe(401)
+    const disabledLogin = await first.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })
+    expect(disabledLogin.status).toBe(403)
+    expect(disabledLogin.body.error.code).toBe('ACCOUNT_DISABLED')
+
+    expect((await admin.patch(`/api/customers/${customerId}/status`).send({ status: 'active' })).status).toBe(200)
+    expect((await first.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(200)
+    const inUse = await admin.delete(`/api/customers/${customerId}`)
+    expect(inUse.status).toBe(409)
+    expect(inUse.body.error.code).toBe('CUSTOMER_IN_USE')
+
+    await pool.query("INSERT INTO customers (public_id, name, company, email, phone, status) VALUES ('customer-empty-delete','Empty','','empty-delete@example.com','','active')")
+    expect((await admin.delete('/api/customers/customer-empty-delete')).status).toBe(204)
+    const logs = await admin.get('/api/audit-logs?actorType=user&page=1&pageSize=25&query=first%40example.com')
+    expect(logs.status).toBe(200)
+    expect(logs.body.items.some((item: { action: string }) => item.action === 'portal.login')).toBe(true)
   })
 
   it('derives and reserves administrator orders without trusting client-owned fields', async () => {
@@ -378,12 +538,11 @@ describe.sequential('MySQL-backed portal workflow', () => {
       expect(grants[0]).toMatchObject({ status: 'approved' })
       expect(grants[0].order_id).toBeTruthy()
 
-      const conflict = await second.post('/api/portal/domains/orders').send({ domainId: 'domain-admin-root', prefix: 'blocked', cycle: 'monthly', paymentMethod: 'offline' })
-      expect(conflict.status).toBe(409)
-      expect(conflict.body.error.code).toBe('ROOT_DOMAIN_OCCUPIED')
+      const shared = await second.post('/api/portal/domains/orders').send({ domainId: 'domain-admin-root', prefix: 'shared', cycle: 'monthly', paymentMethod: 'offline' })
+      expect(shared.status).toBe(201)
     } finally {
       await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-admin-subdomain','domain-admin-root'))")
-      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-admin-subdomain')")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-admin-subdomain','domain-admin-root'))")
       await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-admin-root')")
       await pool.query("DELETE FROM domains WHERE public_id IN ('domain-admin-subdomain','domain-admin-root')")
     }
@@ -692,8 +851,8 @@ describe.sequential('MySQL-backed portal workflow', () => {
       await pool.query("INSERT INTO payment_transactions (public_id, order_id, provider, provider_trade_no, status, amount, raw_payload, paid_at) VALUES ('payment-dashboard-active', ?, 'offline', 'offline-dashboard-active', 'success', 71, '{}', UTC_TIMESTAMP(6)), ('payment-dashboard-expired', ?, 'offline', 'offline-dashboard-expired', 'success', 83, '{}', UTC_TIMESTAMP(6))", [activeOrder.insertId, expiredOrder.insertId])
       await pool.query("UPDATE domains SET status='error', error_source='sync' WHERE public_id='domain-3'")
 
-      const [[expected]] = await pool.query<(mysql.RowDataPacket & { review_order_count: number; active_subscription_count: number; active_domain_count: number; expiring_subscription_count: number; expired_subscription_count: number; confirmed_revenue: string })[]>("SELECT (SELECT COUNT(*) FROM orders WHERE status='review') AS review_order_count, (SELECT COUNT(*) FROM subscriptions WHERE status='active') AS active_subscription_count, (SELECT COUNT(DISTINCT domain_id) FROM subscriptions WHERE status='active') AS active_domain_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at BETWEEN UTC_DATE() AND DATE_ADD(UTC_DATE(), INTERVAL 30 DAY)) AS expiring_subscription_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at<UTC_DATE()) AS expired_subscription_count, (SELECT COALESCE(SUM(amount), 0) FROM payment_transactions WHERE status='success') AS confirmed_revenue")
-      const [errorRows] = await pool.query<(mysql.RowDataPacket & { name: string })[]>("SELECT name FROM domains WHERE status='error' ORDER BY name")
+      const [[expected]] = await pool.query<(mysql.RowDataPacket & { review_order_count: number; active_subscription_count: number; active_domain_count: number; expiring_subscription_count: number; expired_subscription_count: number; confirmed_revenue: string; error_domain_count: number })[]>("SELECT (SELECT COUNT(*) FROM orders WHERE status='review') AS review_order_count, (SELECT COUNT(*) FROM subscriptions WHERE status='active') AS active_subscription_count, (SELECT COUNT(DISTINCT domain_id) FROM subscriptions WHERE status='active') AS active_domain_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at BETWEEN UTC_DATE() AND DATE_ADD(UTC_DATE(), INTERVAL 30 DAY)) AS expiring_subscription_count, (SELECT COUNT(*) FROM subscriptions WHERE expires_at<UTC_DATE()) AS expired_subscription_count, (SELECT COALESCE(SUM(amount), 0) FROM payment_transactions WHERE status='success') AS confirmed_revenue, (SELECT COUNT(*) FROM domains WHERE status='error' AND removed_at IS NULL) AS error_domain_count")
+      const [errorRows] = await pool.query<(mysql.RowDataPacket & { name: string })[]>("SELECT name FROM domains WHERE status='error' AND removed_at IS NULL ORDER BY name LIMIT 10")
       const dashboard = await admin.get('/api/dashboard')
       const bootstrap = await admin.get('/api/bootstrap')
 
@@ -705,6 +864,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
         expiringSubscriptionCount: Number(expected.expiring_subscription_count),
         expiredSubscriptionCount: Number(expected.expired_subscription_count),
         confirmedRevenue: Number(expected.confirmed_revenue),
+        errorDomainCount: Number(expected.error_domain_count),
         errorDomains: errorRows.map(row => row.name),
       })
       expect(bootstrap.body.dashboard).toEqual(dashboard.body)
@@ -742,6 +902,63 @@ describe.sequential('MySQL-backed portal workflow', () => {
       await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict'))")
       await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-renewal-root-conflict')")
       await pool.query("DELETE FROM domains WHERE public_id IN ('domain-renewal-sub-conflict','domain-renewal-root-conflict')")
+    }
+  })
+
+  it('locks expired DNS resources and restores them after an idempotent renewal flow', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    const [plans] = await pool.query<(mysql.RowDataPacket & { id: number; kind: 'subdomain' | 'root' })[]>("SELECT id, kind FROM plans WHERE kind IN ('subdomain','root') AND status='active' ORDER BY sort_order, id")
+    const customerId = customers[0].id
+    const subdomainPlanId = plans.find(plan => plan.kind === 'subdomain')!.id
+    const rootPlanId = plans.find(plan => plan.kind === 'root')!.id
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-expiry-lifecycle-sub',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-expiry-lifecycle-sub','expiry-lifecycle-sub.test','available'), ('domain-expiry-lifecycle-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-expiry-lifecycle-root','expiry-lifecycle-root.test','assigned')")
+
+    try {
+      const [subdomainOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-expiry-lifecycle-sub', 'DNSEXPIRYLIFECYCLESUB', ?, (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-sub'), 'tenant.expiry-lifecycle-sub.test', 'subdomain', ?, 'monthly', 6, 'admin', 'active', 'offline', 'paid')", [customerId, subdomainPlanId])
+      const [rootOrder] = await pool.query<mysql.ResultSetHeader>("INSERT INTO orders (public_id, number, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, amount, source, status, payment_method, payment_status) VALUES ('order-expiry-lifecycle-root', 'DNSEXPIRYLIFECYCLEROOT', ?, (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-root'), 'expiry-lifecycle-root.test', 'root', ?, 'monthly', 29, 'admin', 'active', 'offline', 'paid')", [customerId, rootPlanId])
+      const [subdomainSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-expiry-lifecycle-sub', ?, ?, (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-sub'), 'tenant.expiry-lifecycle-sub.test', 'subdomain', ?, 'monthly', 'active', DATE_SUB(UTC_DATE(), INTERVAL 1 MONTH), DATE_SUB(UTC_DATE(), INTERVAL 1 DAY), FALSE)", [subdomainOrder.insertId, customerId, subdomainPlanId])
+      const [rootSubscription] = await pool.query<mysql.ResultSetHeader>("INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, status, started_at, expires_at, auto_renew) VALUES ('subscription-expiry-lifecycle-root', ?, ?, (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-root'), 'expiry-lifecycle-root.test', 'root', ?, 'monthly', 'active', DATE_SUB(UTC_DATE(), INTERVAL 1 MONTH), DATE_SUB(UTC_DATE(), INTERVAL 1 DAY), FALSE)", [rootOrder.insertId, customerId, rootPlanId])
+      const [namespace] = await pool.query<mysql.ResultSetHeader>("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status, order_id, subscription_id) VALUES ('namespace-expiry-lifecycle', (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-sub'), ?, 'tenant', 'tenant.expiry-lifecycle-sub.test', 'active', ?, ?)", [customerId, subdomainOrder.insertId, subdomainSubscription.insertId])
+      await pool.query("UPDATE orders SET namespace_id=? WHERE id=?", [namespace.insertId, subdomainOrder.insertId])
+      await pool.query("UPDATE domains SET customer_id=?, subscription_id=? WHERE public_id='domain-expiry-lifecycle-root'", [customerId, rootSubscription.insertId])
+      await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, order_id, plan_id, status, use_case, contact, cycle, payment_method) VALUES ('grant-expiry-lifecycle', (SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-root'), ?, ?, ?, 'active', '到期恢复测试', 'first@example.com', 'monthly', 'offline')", [customerId, rootOrder.insertId, rootPlanId])
+
+      await runMaintenanceJobs(pool)
+      const expiredResources = (await first.get('/api/portal/domains/resources/mine')).body.items
+      expect(expiredResources.find((item: { sourceId: string }) => item.sourceId === 'namespace-expiry-lifecycle')).toMatchObject({ kind: 'namespace', status: 'suspended', autoRenew: false })
+      expect(expiredResources.find((item: { sourceId: string }) => item.sourceId === 'grant-expiry-lifecycle')).toMatchObject({ kind: 'grant', status: 'suspended', autoRenew: false })
+      const blockedNamespace = await first.get('/api/portal/domains/namespaces/namespace-expiry-lifecycle/records')
+      const blockedGrant = await first.get('/api/portal/root-grants/grant-expiry-lifecycle/records')
+      expect([blockedNamespace.status, blockedNamespace.body.error.code]).toEqual([409, 'SUBSCRIPTION_INACTIVE'])
+      expect([blockedGrant.status, blockedGrant.body.error.code]).toEqual([409, 'SUBSCRIPTION_INACTIVE'])
+
+      for (const path of ['/api/portal/domains/namespaces/namespace-expiry-lifecycle/renewal', '/api/portal/root-grants/grant-expiry-lifecycle/renewal']) {
+        expect((await first.patch(path).send({ enabled: true })).status).toBe(200)
+        expect((await first.patch(path).send({ enabled: true })).status).toBe(200)
+      }
+      await runMaintenanceJobs(pool)
+      const [renewals] = await pool.query<(mysql.RowDataPacket & { public_id: string; service_name: string })[]>("SELECT public_id, service_name FROM orders WHERE source='renewal' AND domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root')) ORDER BY service_name")
+      expect(renewals).toHaveLength(2)
+      for (const renewal of renewals) {
+        expect((await first.post(`/api/portal/domains/orders/${renewal.public_id}/offline-proof`).send({ proof: `renew ${renewal.service_name}` })).status).toBe(200)
+        expect((await admin.post(`/api/orders/${renewal.public_id}/payment-confirm`).send()).status).toBe(200)
+      }
+
+      const restoredResources = (await first.get('/api/portal/domains/resources/mine')).body.items
+      expect(restoredResources.find((item: { sourceId: string }) => item.sourceId === 'namespace-expiry-lifecycle')).toMatchObject({ status: 'active', autoRenew: true })
+      expect(restoredResources.find((item: { sourceId: string }) => item.sourceId === 'grant-expiry-lifecycle')).toMatchObject({ status: 'active', autoRenew: true })
+      expect((await first.get('/api/portal/domains/namespaces/namespace-expiry-lifecycle/records')).status).toBe(200)
+      expect((await first.get('/api/portal/root-grants/grant-expiry-lifecycle/records')).status).toBe(200)
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root')))")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-sub')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-expiry-lifecycle-root')")
+      await pool.query("UPDATE domains SET subscription_id=NULL, customer_id=NULL WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root')")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root'))")
+      await pool.query("DELETE FROM notifications WHERE JSON_UNQUOTE(JSON_EXTRACT(payload, '$.serviceName')) LIKE '%expiry-lifecycle%'")
+      await pool.query("DELETE FROM activities WHERE detail LIKE '%expiry-lifecycle%'")
+      await pool.query("DELETE FROM domains WHERE public_id IN ('domain-expiry-lifecycle-sub','domain-expiry-lifecycle-root')")
     }
   })
 
@@ -804,7 +1021,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     try {
       const list = await first.get('/api/portal/domains')
       expect(list.status).toBe(200)
-      expect(list.body.map((domain: { id: string }) => domain.id)).not.toEqual(expect.arrayContaining(['domain-legacy-blocked', 'domain-conflict']))
+      expect(list.body.items.map((domain: { id: string }) => domain.id)).not.toEqual(expect.arrayContaining(['domain-legacy-blocked', 'domain-conflict']))
 
       const legacy = await first.get('/api/portal/domains/domain-legacy-blocked/availability?prefix=blocked')
       const disabled = await first.get('/api/portal/domains/domain-conflict/availability?prefix=blocked')
@@ -1045,7 +1262,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
   })
 
-  it('keeps the domain visible after a partial provider failure and succeeds on retry', async () => {
+  it('keeps the domain visible after a partial provider failure and completes from the outbox', async () => {
     const domainId = 'domain-remove-retry'
     const provider = new MemoryDnsProvider()
     provider.zones = [{ remoteId: 'zone-remove-retry', name: 'remove-retry.example' }]
@@ -1064,14 +1281,73 @@ describe.sequential('MySQL-backed portal workflow', () => {
     try {
       expect((await retryAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
       const firstAttempt = await retryAdmin.delete(`/api/domains/${domainId}?dns=delete`)
-      expect(firstAttempt.status).toBe(502)
+      expect(firstAttempt.status).toBe(202)
+      expect(firstAttempt.body).toMatchObject({ queued: true, operationId: expect.stringMatching(/^domain-removal-/) })
       const [visible] = await pool.query<(mysql.RowDataPacket & { removed_at: Date | null })[]>('SELECT removed_at FROM domains WHERE public_id=?', [domainId])
       expect(visible[0].removed_at).toBeNull()
       expect(provider.records.map(record => record.remoteId)).toEqual(['rr-retry-b'])
-      expect((await retryAdmin.delete(`/api/domains/${domainId}?dns=delete`)).status).toBe(204)
+      const [queued] = await pool.query<(mysql.RowDataPacket & { status: string; attempts: number; last_error: string | null })[]>('SELECT status, attempts, last_error FROM domain_removal_jobs WHERE public_id=?', [firstAttempt.body.operationId])
+      expect(queued).toEqual([{ status: 'pending', attempts: 1, last_error: 'delete failed' }])
+      await pool.query('UPDATE domain_removal_jobs SET next_attempt_at=UTC_TIMESTAMP(6) WHERE public_id=?', [firstAttempt.body.operationId])
+      const resolver: DnsProviderResolver = { withDomainProvider: async (_domainId, work) => work(provider), withSourceProvider: async (_sourceId, work) => work(provider) }
+      expect(await runDomainRemovalJobs(pool, resolver)).toMatchObject({ processed: 1, succeeded: 1, deferred: 0 })
       expect(provider.records).toEqual([])
+      const [completed] = await pool.query<(mysql.RowDataPacket & { status: string; attempts: number })[]>('SELECT status, attempts FROM domain_removal_jobs WHERE public_id=?', [firstAttempt.body.operationId])
+      expect(completed).toEqual([{ status: 'succeeded', attempts: 2 }])
+      const [removed] = await pool.query<(mysql.RowDataPacket & { removed: number; local_records: number; record_count: number })[]>('SELECT removed_at IS NOT NULL AS removed, (SELECT COUNT(*) FROM dns_records WHERE domain_id=d.id) AS local_records, record_count FROM domains d WHERE public_id=?', [domainId])
+      expect(removed).toEqual([{ removed: 1, local_records: 0, record_count: 0 }])
     } finally {
       deletion.mockRestore()
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
+    }
+  })
+
+  it('reclaims an expired domain-removal lease after a process exits', async () => {
+    const domainId = 'domain-remove-orphaned-job'
+    const provider = new MemoryDnsProvider()
+    provider.records = [{ remoteId: 'rr-orphaned-job', type: 'TXT', host: '@', value: 'orphaned', ttl: 600 }]
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, record_count) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-orphaned','remove-orphaned.example','available',1)", [domainId])
+    await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, enabled, source) VALUES ('record-remove-orphaned',(SELECT id FROM domains WHERE public_id=?),'rr-orphaned-job','TXT','@','orphaned',600,TRUE,'platform')", [domainId])
+    await pool.query(`INSERT INTO domain_removal_jobs
+      (public_id, domain_id, actor_admin_id, source_id, zone_remote_id, zone_name, status, attempts, lease_token, lease_until)
+      SELECT 'domain-removal-orphaned', d.id, (SELECT id FROM admins ORDER BY id LIMIT 1), d.source_id, d.remote_id, d.name, 'processing', 1, UUID(), DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE)
+      FROM domains d WHERE d.public_id=?`, [domainId])
+    const resolver: DnsProviderResolver = { withDomainProvider: async (_domainId, work) => work(provider), withSourceProvider: async (_sourceId, work) => work(provider) }
+    try {
+      const blockedAdmin = request.agent(createApp({ db: pool, config, providerResolver: resolver }))
+      expect((await blockedAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      const blockedWrite = await blockedAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', dnsKey('removal-pending')).send({ type: 'TXT', host: 'blocked', value: 'blocked', ttl: 600 })
+      expect([blockedWrite.status, blockedWrite.body.error.code]).toEqual([409, 'DOMAIN_REMOVAL_PENDING'])
+      expect(await runDomainRemovalJobs(pool, resolver)).toMatchObject({ processed: 1, succeeded: 1, deferred: 0 })
+      expect(provider.records).toEqual([])
+      const [jobs] = await pool.query<(mysql.RowDataPacket & { status: string; attempts: number; leased: number; completed: number })[]>("SELECT status, attempts, lease_token IS NOT NULL AS leased, completed_at IS NOT NULL AS completed FROM domain_removal_jobs WHERE public_id='domain-removal-orphaned'")
+      expect(jobs).toEqual([{ status: 'succeeded', attempts: 2, leased: 0, completed: 1 }])
+      const [domains] = await pool.query<(mysql.RowDataPacket & { removed: number; local_records: number; record_count: number })[]>('SELECT removed_at IS NOT NULL AS removed, (SELECT COUNT(*) FROM dns_records WHERE domain_id=d.id) AS local_records, record_count FROM domains d WHERE public_id=?', [domainId])
+      expect(domains).toEqual([{ removed: 1, local_records: 0, record_count: 0 }])
+    } finally {
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
+    }
+  })
+
+  it('blocks remote domain removal while DNS reconciliation is pending', async () => {
+    const domainId = 'domain-remove-pending-dns'
+    const provider = new MemoryDnsProvider()
+    const listRecords = vi.spyOn(provider, 'listRecords')
+    const removalAdmin = request.agent(createApp({ db: pool, config, dnsProvider: provider }))
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-remove-pending-dns','remove-pending-dns.example','error')", [domainId])
+    await pool.query(`INSERT INTO dns_operations
+      (public_id, actor_scope, idempotency_key, request_hash, domain_id, operation_scope, response_mode, source_id, zone_remote_id, zone_name, action, record_public_id, status)
+      SELECT 'dns-operation-remove-pending', 'admin:1', 'remove-pending-key', REPEAT('b',64), d.id, 'admin', 'admin_compact', d.source_id, d.remote_id, d.name, 'delete', 'record-pending', 'manual_review'
+      FROM domains d WHERE d.public_id=?`, [domainId])
+    try {
+      expect((await removalAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      const response = await removalAdmin.delete(`/api/domains/${domainId}?dns=delete`)
+      expect([response.status, response.body.error.code]).toEqual([409, 'DNS_RECONCILIATION_PENDING'])
+      expect(listRecords).not.toHaveBeenCalled()
+      const [domains] = await pool.query<(mysql.RowDataPacket & { removed_at: Date | null })[]>('SELECT removed_at FROM domains WHERE public_id=?', [domainId])
+      expect(domains[0].removed_at).toBeNull()
+    } finally {
+      await pool.query("DELETE FROM dns_operations WHERE public_id='dns-operation-remove-pending'")
       await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
     }
   })
@@ -1083,8 +1359,11 @@ describe.sequential('MySQL-backed portal workflow', () => {
     const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
     const customerId = customers[0].id
     await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, customer_id) VALUES ('domain-route-a',?,'zone-route-a','route-a.example','available',NULL), ('domain-route-namespace-b',?,'zone-route-namespace-b','route-namespace-b.example','assigned',?), ('domain-route-grant-b',?,'zone-route-grant-b','route-grant-b.example','assigned',?)", [sourceA.id, sourceB.id, customerId, sourceB.id, customerId])
-    await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status) VALUES ('namespace-route-b',(SELECT id FROM domains WHERE public_id='domain-route-namespace-b'),?,'tenant','tenant.route-namespace-b.example','active')", [customerId])
-    await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, status, use_case, contact) VALUES ('grant-route-b',(SELECT id FROM domains WHERE public_id='domain-route-grant-b'),?,'active','routing test','first@example.com')", [customerId])
+    const namespaceFixture = await createActiveFixtureSubscription({ tag: 'route-namespace-b', domainId: 'domain-route-namespace-b', customerId, serviceName: 'tenant.route-namespace-b.example', kind: 'subdomain' })
+    const grantFixture = await createActiveFixtureSubscription({ tag: 'route-grant-b', domainId: 'domain-route-grant-b', customerId, serviceName: 'route-grant-b.example', kind: 'root' })
+    const [namespace] = await pool.query<mysql.ResultSetHeader>("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status, order_id, subscription_id) VALUES ('namespace-route-b',(SELECT id FROM domains WHERE public_id='domain-route-namespace-b'),?,'tenant','tenant.route-namespace-b.example','active',?,?)", [customerId, namespaceFixture.orderId, namespaceFixture.subscriptionId])
+    await pool.query('UPDATE orders SET namespace_id=? WHERE id=?', [namespace.insertId, namespaceFixture.orderId])
+    await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, order_id, plan_id, status, use_case, contact) VALUES ('grant-route-b',(SELECT id FROM domains WHERE public_id='domain-route-grant-b'),?,?,?,'active','routing test','first@example.com')", [customerId, grantFixture.orderId, grantFixture.planId])
     const providerA = new MemoryDnsProvider()
     const providerB = new MemoryDnsProvider()
     const createA = vi.spyOn(providerA, 'createRecord')
@@ -1109,9 +1388,9 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect((await routedPortal.post('/api/portal/auth/login').send({ email: 'first@example.com', password: 'correct horse battery staple' })).status).toBe(200)
 
     try {
-      const adminCreate = await routedAdmin.post('/api/domains/domain-route-a/records').send({ type: 'TXT', host: '@', value: 'admin-a', ttl: 600 })
-      const namespaceCreate = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').send({ type: 'TXT', host: 'www', value: 'namespace-b', ttl: 600 })
-      const grantCreate = await routedPortal.post('/api/portal/root-grants/grant-route-b/records').send({ type: 'TXT', host: '@', value: 'grant-b', ttl: 600 })
+      const adminCreate = await routedAdmin.post('/api/domains/domain-route-a/records').set('Idempotency-Key', dnsKey('admin-create')).send({ type: 'TXT', host: '@', value: 'admin-a', ttl: 600 })
+      const namespaceCreate = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').set('Idempotency-Key', dnsKey('namespace-create')).send({ type: 'TXT', host: 'www', value: 'namespace-b', ttl: 600 })
+      const grantCreate = await routedPortal.post('/api/portal/root-grants/grant-route-b/records').set('Idempotency-Key', dnsKey('grant-create')).send({ type: 'TXT', host: '@', value: 'grant-b', ttl: 600 })
 
       expect([adminCreate.status, namespaceCreate.status, grantCreate.status]).toEqual([201, 201, 201])
       expect(createA).toHaveBeenCalledTimes(1)
@@ -1125,30 +1404,92 @@ describe.sequential('MySQL-backed portal workflow', () => {
       const adminRecordPath = `/api/domains/domain-route-a/records/${recordId('domain-route-a')}`
       const namespaceRecordPath = `/api/portal/domains/namespaces/namespace-route-b/records/${recordId('domain-route-namespace-b')}`
       const grantRecordPath = `/api/portal/root-grants/grant-route-b/records/${recordId('domain-route-grant-b')}`
-      const adminUpdate = await routedAdmin.patch(adminRecordPath).send({ type: 'TXT', host: '@', value: 'admin-a-updated', ttl: 600 })
-      const namespaceUpdate = await routedPortal.patch(namespaceRecordPath).send({ type: 'TXT', host: 'www', value: 'namespace-b-updated', ttl: 600 })
-      const grantUpdate = await routedPortal.patch(grantRecordPath).send({ type: 'TXT', host: '@', value: 'grant-b-updated', ttl: 600 })
+      const adminUpdate = await routedAdmin.patch(adminRecordPath).set('Idempotency-Key', dnsKey('admin-update')).send({ type: 'TXT', host: '@', value: 'admin-a-updated', ttl: 600 })
+      const namespaceUpdate = await routedPortal.patch(namespaceRecordPath).set('Idempotency-Key', dnsKey('namespace-update')).send({ type: 'TXT', host: 'www', value: 'namespace-b-updated', ttl: 600 })
+      const grantUpdate = await routedPortal.patch(grantRecordPath).set('Idempotency-Key', dnsKey('grant-update')).send({ type: 'TXT', host: '@', value: 'grant-b-updated', ttl: 600 })
       expect([adminUpdate.status, namespaceUpdate.status, grantUpdate.status]).toEqual([200, 200, 200])
       expect(updateA).toHaveBeenCalledTimes(1)
       expect(updateB).toHaveBeenCalledTimes(2)
 
-      const adminDelete = await routedAdmin.delete(adminRecordPath)
-      const namespaceDelete = await routedPortal.delete(namespaceRecordPath)
-      const grantDelete = await routedPortal.delete(grantRecordPath)
+      const adminDelete = await routedAdmin.delete(adminRecordPath).set('Idempotency-Key', dnsKey('admin-delete'))
+      const namespaceDelete = await routedPortal.delete(namespaceRecordPath).set('Idempotency-Key', dnsKey('namespace-delete'))
+      const grantDelete = await routedPortal.delete(grantRecordPath).set('Idempotency-Key', dnsKey('grant-delete'))
       expect([adminDelete.status, namespaceDelete.status, grantDelete.status]).toEqual([204, 204, 204])
       expect(deleteA).toHaveBeenCalledTimes(1)
       expect(deleteB).toHaveBeenCalledTimes(2)
 
       await pool.query("UPDATE domain_sources SET status='disabled' WHERE id=?", [sourceA.id])
-      const disabled = await routedAdmin.post('/api/domains/domain-route-a/records').send({ type: 'TXT', host: 'blocked', value: 'blocked-a', ttl: 600 })
-      const stillConnected = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').send({ type: 'TXT', host: 'still', value: 'still-b', ttl: 600 })
+      const disabled = await routedAdmin.post('/api/domains/domain-route-a/records').set('Idempotency-Key', dnsKey('admin-disabled')).send({ type: 'TXT', host: 'blocked', value: 'blocked-a', ttl: 600 })
+      const stillConnected = await routedPortal.post('/api/portal/domains/namespaces/namespace-route-b/records').set('Idempotency-Key', dnsKey('namespace-create')).send({ type: 'TXT', host: 'still', value: 'still-b', ttl: 600 })
       expect([disabled.status, disabled.body.error.code, stillConnected.status]).toEqual([409, 'SOURCE_DISABLED', 201])
     } finally {
       await pool.query("UPDATE domain_sources SET status='connected' WHERE id=?", [sourceA.id])
       await pool.query("DELETE FROM dns_records WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b'))")
+      await pool.query("DELETE FROM dns_operations WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b'))")
       await pool.query("DELETE FROM root_domain_grants WHERE public_id='grant-route-b'")
       await pool.query("DELETE FROM domain_namespaces WHERE public_id='namespace-route-b'")
+      await pool.query("UPDATE domains SET subscription_id=NULL, customer_id=NULL WHERE public_id IN ('domain-route-namespace-b','domain-route-grant-b')")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-route-namespace-b','domain-route-grant-b'))")
+      await pool.query("DELETE FROM orders WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN ('domain-route-namespace-b','domain-route-grant-b'))")
       await pool.query("DELETE FROM domains WHERE public_id IN ('domain-route-a','domain-route-namespace-b','domain-route-grant-b')")
+    }
+  }, 30_000)
+
+  it('returns compact DNS changes with authoritative record counts and rejects removed domains', async () => {
+    const domainId = 'domain-dns-compact'
+    const provider = new MemoryDnsProvider()
+    provider.zones = [{ remoteId: 'zone-dns-compact', name: 'dns-compact.example' }]
+    const createRecord = vi.spyOn(provider, 'createRecord')
+    const updateRecord = vi.spyOn(provider, 'updateRecord')
+    const deleteRecord = vi.spyOn(provider, 'deleteRecord')
+    const compactAdmin = request.agent(createApp({ db: pool, config, dnsProvider: provider }))
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-dns-compact','dns-compact.example','available')", [domainId])
+
+    try {
+      expect((await compactAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
+      const createKey = 'dns-compact-create-0001'
+      const createPayload = { type: 'TXT', host: '@', value: 'created', ttl: 600 }
+      const created = await compactAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', createKey).send(createPayload)
+      expect(created.status).toBe(201)
+      expect(created.body).toMatchObject({ record: { domainId, remoteId: 'rr-1', type: 'TXT', host: '@', value: 'created' }, recordCount: 1 })
+      const replayed = await compactAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', createKey).send(createPayload)
+      expect(replayed.status).toBe(201)
+      expect(replayed.body).toEqual(created.body)
+      expect(createRecord).toHaveBeenCalledTimes(1)
+      const mismatched = await compactAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', createKey).send({ ...createPayload, value: 'different' })
+      expect([mismatched.status, mismatched.body.error.code]).toEqual([409, 'IDEMPOTENCY_KEY_REUSED'])
+      expect(createRecord).toHaveBeenCalledTimes(1)
+
+      const recordId = created.body.record.id as string
+      const updateKey = 'dns-compact-update-0001'
+      const updated = await compactAdmin.patch(`/api/domains/${domainId}/records/${recordId}?compact=1`).set('Idempotency-Key', updateKey).send({ type: 'TXT', host: '@', value: 'updated', ttl: 600 })
+      expect(updated.status).toBe(200)
+      expect(updated.body).toMatchObject({ record: { id: recordId, domainId, remoteId: 'rr-1', value: 'updated' }, recordCount: 1 })
+
+      const deleteKey = 'dns-compact-delete-0001'
+      const deleted = await compactAdmin.delete(`/api/domains/${domainId}/records/${recordId}?compact=1`).set('Idempotency-Key', deleteKey)
+      expect(deleted.status).toBe(200)
+      expect(deleted.body).toEqual({ deletedId: recordId, domainId, recordCount: 0 })
+      const replayedDelete = await compactAdmin.delete(`/api/domains/${domainId}/records/${recordId}?compact=1`).set('Idempotency-Key', deleteKey)
+      expect(replayedDelete.status).toBe(200)
+      expect(replayedDelete.body).toEqual(deleted.body)
+      expect(deleteRecord).toHaveBeenCalledTimes(1)
+
+      const recreated = await compactAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', dnsKey('admin-create')).send({ type: 'TXT', host: '@', value: 'recreated', ttl: 600 })
+      expect(recreated.status).toBe(201)
+      await pool.query('UPDATE domains SET removed_at=UTC_TIMESTAMP(6) WHERE public_id=?', [domainId])
+      const providerCallCounts = [createRecord.mock.calls.length, updateRecord.mock.calls.length, deleteRecord.mock.calls.length]
+
+      const [postAfterRemoval, patchAfterRemoval, deleteAfterRemoval] = await Promise.all([
+        compactAdmin.post(`/api/domains/${domainId}/records?compact=1`).set('Idempotency-Key', dnsKey('removed-create')).send({ type: 'TXT', host: '@', value: 'blocked', ttl: 600 }),
+        compactAdmin.patch(`/api/domains/${domainId}/records/${recreated.body.record.id}?compact=1`).set('Idempotency-Key', dnsKey('removed-update')).send({ type: 'TXT', host: 'bad..host', value: 'blocked', ttl: 600 }),
+        compactAdmin.delete(`/api/domains/${domainId}/records/${recreated.body.record.id}?compact=1`).set('Idempotency-Key', dnsKey('removed-delete')),
+      ])
+      expect([postAfterRemoval.status, patchAfterRemoval.status, deleteAfterRemoval.status]).toEqual([404, 404, 404])
+      expect([createRecord.mock.calls.length, updateRecord.mock.calls.length, deleteRecord.mock.calls.length]).toEqual(providerCallCounts)
+    } finally {
+      await pool.query('DELETE FROM dns_operations WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', [domainId])
+      await pool.query('DELETE FROM domains WHERE public_id=?', [domainId])
     }
   }, 30_000)
 
@@ -1161,7 +1502,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: () => provider }))
     expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
 
-    const creating = barrierAdmin.post('/api/domains/domain-dns-barrier/records').send({ type: 'TXT', host: '@', value: 'barrier', ttl: 600 }).then(response => response)
+    const creating = barrierAdmin.post('/api/domains/domain-dns-barrier/records?compact=1').set('Idempotency-Key', dnsKey('barrier-create')).send({ type: 'TXT', host: '@', value: 'barrier', ttl: 600 }).then(response => response)
     await entered.promise
     const disabling = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'disabled' }).then(response => response)
     release.resolve()
@@ -1169,11 +1510,13 @@ describe.sequential('MySQL-backed portal workflow', () => {
     try {
       const [created, disabled] = await Promise.all([creating, disabling])
       expect([created.status, disabled.status]).toEqual([201, 200])
+      expect(created.body).toMatchObject({ record: { domainId: 'domain-dns-barrier', value: 'barrier' }, recordCount: 1 })
       const [rows] = await pool.query<(mysql.RowDataPacket & { source_status: string; domain_status: string; error_source: string | null })[]>("SELECT s.status AS source_status, d.status AS domain_status, d.error_source FROM domains d JOIN domain_sources s ON s.id=d.source_id WHERE d.public_id='domain-dns-barrier'")
       expect(rows).toEqual([{ source_status: 'disabled', domain_status: 'error', error_source: 'sync' }])
     } finally {
       await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ status: 'connected' })
       await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-barrier')")
+      await pool.query("DELETE FROM dns_operations WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-barrier')")
       await pool.query("DELETE FROM domains WHERE public_id='domain-dns-barrier'")
     }
   }, 30_000)
@@ -1187,7 +1530,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     const factory = vi.fn((accessKeyId: string) => accessKeyId === 'LTAI-e2e-account-b' ? newProvider : oldProvider)
     const barrierAdmin = request.agent(createApp({ db: pool, config, aliyunProviderFactory: factory }))
     expect((await barrierAdmin.post('/api/auth/login').send({ email: config.adminEmail, password: config.adminPassword })).status).toBe(200)
-    expect((await barrierAdmin.post('/api/domains/domain-dns-credentials/records').send({ type: 'TXT', host: '@', value: 'before', ttl: 600 })).status).toBe(201)
+    expect((await barrierAdmin.post('/api/domains/domain-dns-credentials/records').set('Idempotency-Key', dnsKey('credential-create')).send({ type: 'TXT', host: '@', value: 'before', ttl: 600 })).status).toBe(201)
     const [records] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT public_id FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-credentials') LIMIT 1")
     const recordPath = `/api/domains/domain-dns-credentials/records/${records[0].public_id}`
     const originalUpdate = oldProvider.updateRecord.bind(oldProvider)
@@ -1198,7 +1541,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
     const newUpdate = vi.spyOn(newProvider, 'updateRecord')
 
-    const updating = barrierAdmin.patch(recordPath).send({ type: 'TXT', host: '@', value: 'during', ttl: 600 }).then(response => response)
+    const updating = barrierAdmin.patch(recordPath).set('Idempotency-Key', dnsKey('credential-update')).send({ type: 'TXT', host: '@', value: 'during', ttl: 600 }).then(response => response)
     await entered.promise
     const replacing = barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account-b', accessKeySecret: 'replacement-secret' }).then(response => response)
     release.resolve()
@@ -1207,28 +1550,135 @@ describe.sequential('MySQL-backed portal workflow', () => {
       const [updated, replaced] = await Promise.all([updating, replacing])
       expect([updated.status, replaced.status]).toEqual([200, 200])
       expect(newUpdate).not.toHaveBeenCalled()
-      expect((await barrierAdmin.patch(recordPath).send({ type: 'TXT', host: '@', value: 'after', ttl: 600 })).status).toBe(200)
+      newProvider.records = oldProvider.records.map(record => ({ ...record }))
+      expect((await barrierAdmin.patch(recordPath).set('Idempotency-Key', dnsKey('credential-update')).send({ type: 'TXT', host: '@', value: 'after', ttl: 600 })).status).toBe(200)
       expect(newUpdate).toHaveBeenCalledWith({ remoteId: 'zone-dns-credentials', name: 'dns-credentials.example' }, expect.any(String), expect.objectContaining({ value: 'after' }))
     } finally {
       blockUpdate = false
       await barrierAdmin.patch('/api/domain-sources/aliyun/source-aliyun-a').send({ accessKeyId: 'LTAI-e2e-account', accessKeySecret: 'e2e-secret' })
       await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-credentials')")
+      await pool.query("DELETE FROM dns_operations WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-dns-credentials')")
       await pool.query("DELETE FROM domains WHERE public_id='domain-dns-credentials'")
     }
   }, 30_000)
 
-  it('blocks root-record access when legacy namespace data conflicts with an active grant', async () => {
+  it('reconciles uncertain DNS creates, updates, deletes, drift, and competing workers', async () => {
+    const provider = new MemoryDnsProvider()
+    const resolver: DnsProviderResolver = {
+      withDomainProvider: async (_domainId, work) => work(provider),
+      withSourceProvider: async (_sourceId, work) => work(provider),
+    }
+    const domainId = 'domain-dns-reconcile'
+    const claimDomainId = 'domain-dns-reconcile-claim'
+    const operationIds: string[] = []
+    let operationSequence = 0
+    const insertOperation = async (input: {
+      domainId?: string
+      action: 'create' | 'update' | 'delete'
+      recordId: string
+      payload?: RecordPayload
+      previous?: RecordPayload
+      targetRemoteId?: string
+      remoteRecordId?: string
+      baselineRemoteIds?: string[]
+      localUpdatedAt?: Date | string
+    }) => {
+      operationSequence += 1
+      const publicId = `dns-reconcile-${operationSequence}`
+      operationIds.push(publicId)
+      await pool.query(`INSERT INTO dns_operations
+        (public_id, actor_scope, idempotency_key, request_hash, domain_id, operation_scope, response_mode,
+         source_id, zone_remote_id, zone_name, action, record_public_id, payload, status, remote_record_id,
+         target_remote_record_id, previous_payload, baseline_remote_ids, local_record_updated_at)
+        SELECT ?, 'admin:1', ?, REPEAT('a', 64), d.id, 'admin', 'admin_compact', d.source_id, d.remote_id, d.name,
+               ?, ?, ?, 'reconcile_required', ?, ?, ?, ?, ?
+          FROM domains d WHERE d.public_id=?`, [
+        publicId,
+        `reconcile-key-${operationSequence}`,
+        input.action,
+        input.recordId,
+        input.payload ? JSON.stringify(input.payload) : null,
+        input.remoteRecordId ?? null,
+        input.targetRemoteId ?? null,
+        input.previous ? JSON.stringify(input.previous) : null,
+        JSON.stringify(input.baselineRemoteIds ?? []),
+        input.localUpdatedAt ?? null,
+        input.domainId ?? domainId,
+      ])
+      return publicId
+    }
+    const localUpdatedAt = async (recordId: string) => {
+      const [rows] = await pool.query<(mysql.RowDataPacket & { updated_at: string })[]>("SELECT DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS updated_at FROM dns_records WHERE public_id=? LIMIT 1", [recordId])
+      return rows[0].updated_at
+    }
+
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES (?,(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-reconcile','reconcile.example','available'), (?,(SELECT id FROM domain_sources WHERE public_id='source-test'),'zone-reconcile-claim','reconcile-claim.example','available')", [domainId, claimDomainId])
+    try {
+      const createdPayload = { type: 'TXT', host: '@', value: 'created-remotely', ttl: 600 }
+      provider.records = [{ remoteId: 'rr-reconcile-create', ...createdPayload }]
+      const createId = await insertOperation({ action: 'create', recordId: 'record-reconcile-create', payload: createdPayload })
+      expect(await reconcileDnsOperation(pool, resolver, createId)).toMatchObject({ status: 'succeeded' })
+      const [created] = await pool.query<(mysql.RowDataPacket & { remote_id: string; value: string })[]>("SELECT remote_id, value FROM dns_records WHERE public_id='record-reconcile-create'")
+      expect(created).toEqual([{ remote_id: 'rr-reconcile-create', value: 'created-remotely' }])
+
+      const updatePrevious = createdPayload
+      const updateDesired = { ...updatePrevious, value: 'updated-remotely' }
+      provider.records = [{ remoteId: 'rr-reconcile-create', ...updateDesired }]
+      const updateId = await insertOperation({ action: 'update', recordId: 'record-reconcile-create', payload: updateDesired, previous: updatePrevious, targetRemoteId: 'rr-reconcile-create', localUpdatedAt: await localUpdatedAt('record-reconcile-create') })
+      const updateSummary = await reconcileDnsOperation(pool, resolver, updateId)
+      expect(updateSummary?.status, JSON.stringify(updateSummary)).toBe('succeeded')
+      const [updated] = await pool.query<(mysql.RowDataPacket & { value: string })[]>("SELECT value FROM dns_records WHERE public_id='record-reconcile-create'")
+      expect(updated).toEqual([{ value: 'updated-remotely' }])
+
+      provider.records = []
+      const deleteId = await insertOperation({ action: 'delete', recordId: 'record-reconcile-create', previous: updateDesired, targetRemoteId: 'rr-reconcile-create', localUpdatedAt: await localUpdatedAt('record-reconcile-create') })
+      expect(await reconcileDnsOperation(pool, resolver, deleteId)).toMatchObject({ status: 'succeeded' })
+      const [deleted] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM dns_records WHERE public_id='record-reconcile-create'")
+      expect(deleted).toHaveLength(0)
+
+      const missingPayload = { type: 'TXT', host: 'missing', value: 'not-applied', ttl: 600 }
+      const missingId = await insertOperation({ action: 'create', recordId: 'record-reconcile-missing', payload: missingPayload })
+      expect(await reconcileDnsOperation(pool, resolver, missingId)).toMatchObject({ status: 'reconcile_required', lastError: expect.stringContaining('second consistent check') })
+      expect(await reconcileDnsOperation(pool, resolver, missingId)).toMatchObject({ status: 'failed', lastError: expect.stringContaining('confirmed not applied') })
+
+      const driftPrevious = { type: 'TXT', host: 'drift', value: 'local-before', ttl: 600 }
+      await pool.query("INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, enabled, source) VALUES ('record-reconcile-drift',(SELECT id FROM domains WHERE public_id=?),'rr-reconcile-drift','TXT','drift','local-before',600,TRUE,'platform')", [domainId])
+      provider.records = [{ remoteId: 'rr-reconcile-drift', type: 'TXT', host: 'drift', value: 'unexpected-remote-value', ttl: 600 }]
+      const driftId = await insertOperation({ action: 'update', recordId: 'record-reconcile-drift', payload: { ...driftPrevious, value: 'desired' }, previous: driftPrevious, targetRemoteId: 'rr-reconcile-drift', localUpdatedAt: await localUpdatedAt('record-reconcile-drift') })
+      expect(await reconcileDnsOperation(pool, resolver, driftId)).toMatchObject({ status: 'manual_review', lastError: expect.stringContaining('drifted') })
+
+      provider.records = []
+      const claimId = await insertOperation({ domainId: claimDomainId, action: 'create', recordId: 'record-reconcile-claim', payload: { type: 'TXT', host: '@', value: 'claim', ttl: 600 } })
+      const entered = deferred(); const release = deferred()
+      provider.listRecords = async () => { entered.resolve(); await release.promise; return [] }
+      const firstWorker = reconcileDnsOperation(pool, resolver, claimId)
+      await entered.promise
+      const secondWorker = await reconcileDnsOperation(pool, resolver, claimId)
+      expect(secondWorker).toMatchObject({ status: 'reconciling', reconcileAttempts: 1 })
+      release.resolve()
+      expect(await firstWorker).toMatchObject({ status: 'reconcile_required', reconcileAttempts: 1 })
+      const [claims] = await pool.query<(mysql.RowDataPacket & { reconcile_attempts: number })[]>('SELECT reconcile_attempts FROM dns_operations WHERE public_id=?', [claimId])
+      expect(claims).toEqual([{ reconcile_attempts: 1 }])
+    } finally {
+      await pool.query('DELETE FROM dns_operations WHERE public_id IN (?)', [operationIds])
+      await pool.query('DELETE FROM dns_records WHERE domain_id IN (SELECT id FROM domains WHERE public_id IN (?,?))', [domainId, claimDomainId])
+      await pool.query('DELETE FROM domains WHERE public_id IN (?,?)', [domainId, claimDomainId])
+    }
+  }, 30_000)
+
+  it('protects delegated namespace hosts while keeping root-level access active', async () => {
     const [grants] = await pool.query<(mysql.RowDataPacket & { public_id: string; domain_id: number; customer_id: number })[]>("SELECT public_id, domain_id, customer_id FROM root_domain_grants WHERE status='active' LIMIT 1")
     const grant = grants[0]
     const [records] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>('SELECT public_id FROM dns_records WHERE domain_id=? AND namespace_id IS NULL LIMIT 1', [grant.domain_id])
     await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status) VALUES ('namespace-legacy-conflict', ?, ?, 'legacy', 'legacy.exclusive.test', 'active')", [grant.domain_id, grant.customer_id])
 
     const list = await first.get(`/api/portal/root-grants/${grant.public_id}/records`)
-    const update = await first.patch(`/api/portal/root-grants/${grant.public_id}/records/${records[0].public_id}`).send({ type: 'TXT', host: '@', value: 'changed', ttl: 600 })
-    const remove = await first.delete(`/api/portal/root-grants/${grant.public_id}/records/${records[0].public_id}`)
+    const createProtected = await first.post(`/api/portal/root-grants/${grant.public_id}/records`).set('Idempotency-Key', dnsKey('protected-create')).send({ type: 'TXT', host: 'legacy', value: 'blocked', ttl: 600 })
+    const updateProtected = await first.patch(`/api/portal/root-grants/${grant.public_id}/records/${records[0].public_id}`).set('Idempotency-Key', dnsKey('protected-update')).send({ type: 'TXT', host: 'www.legacy', value: 'blocked', ttl: 600 })
 
-    expect([list, update, remove].map(response => response.status)).toEqual([409, 409, 409])
-    expect([list, update, remove].map(response => response.body.error.code)).toEqual(['ROOT_DOMAIN_HAS_NAMESPACES', 'ROOT_DOMAIN_HAS_NAMESPACES', 'ROOT_DOMAIN_HAS_NAMESPACES'])
+    expect(list.status).toBe(200)
+    expect([createProtected, updateProtected].map(response => response.status)).toEqual([409, 409])
+    expect([createProtected, updateProtected].map(response => response.body.error.code)).toEqual(['NAMESPACE_PROTECTED', 'NAMESPACE_PROTECTED'])
     await pool.query("DELETE FROM domain_namespaces WHERE public_id='namespace-legacy-conflict'")
   })
 
@@ -1238,13 +1688,110 @@ describe.sequential('MySQL-backed portal workflow', () => {
     const path = `/api/portal/root-grants/${grants[0].public_id}/records/${records[0].public_id}`
 
     const [firstUpdate, secondUpdate] = await Promise.all([
-      first.patch(path).send({ type: 'TXT', host: '@', value: 'concurrent-a', ttl: 600 }),
-      first.patch(path).send({ type: 'TXT', host: '@', value: 'concurrent-b', ttl: 600 }),
+      first.patch(path).set('Idempotency-Key', dnsKey('concurrent-update')).send({ type: 'TXT', host: '@', value: 'concurrent-a', ttl: 600 }),
+      first.patch(path).set('Idempotency-Key', dnsKey('concurrent-update')).send({ type: 'TXT', host: '@', value: 'concurrent-b', ttl: 600 }),
     ])
 
     expect([firstUpdate.status, secondUpdate.status]).toEqual([200, 200])
     const [stored] = await pool.query<(mysql.RowDataPacket & { value: string })[]>('SELECT value FROM dns_records WHERE public_id=?', [records[0].public_id])
     expect(dns.records.find(record => record.remoteId === records[0].remote_id)?.value).toBe(stored[0].value)
+  })
+
+  it('atomically enforces namespace record quotas and synchronizes the domain count', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, record_count) VALUES ('domain-quota-namespace',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-quota-namespace','quota-namespace.test','assigned',99)")
+    const fixture = await createActiveFixtureSubscription({ tag: 'quota-namespace', domainId: 'domain-quota-namespace', customerId: customers[0].id, serviceName: 'tenant.quota-namespace.test', kind: 'subdomain' })
+    const [namespace] = await pool.query<mysql.ResultSetHeader>("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status, order_id, subscription_id) VALUES ('namespace-quota',(SELECT id FROM domains WHERE public_id='domain-quota-namespace'),?,'tenant','tenant.quota-namespace.test','active',?,?)", [customers[0].id, fixture.orderId, fixture.subscriptionId])
+    await pool.query('UPDATE orders SET namespace_id=? WHERE id=?', [namespace.insertId, fixture.orderId])
+    await pool.query("UPDATE plans SET record_limit=1 WHERE kind='subdomain'")
+
+    try {
+      const path = '/api/portal/domains/namespaces/namespace-quota/records'
+      const [a, b] = await Promise.all([
+        first.post(path).set('Idempotency-Key', dnsKey('namespace-quota')).send({ type: 'TXT', host: 'one', value: 'one', ttl: 600 }),
+        first.post(path).set('Idempotency-Key', dnsKey('namespace-quota')).send({ type: 'TXT', host: 'two', value: 'two', ttl: 600 }),
+      ])
+      expect([a.status, b.status].sort()).toEqual([201, 409])
+      expect((a.status === 409 ? a : b).body.error.code).toBe('RECORD_LIMIT_REACHED')
+      const winner = a.status === 201 ? a : b
+      const [created] = await pool.query<(mysql.RowDataPacket & { record_count: number; actual_count: number })[]>("SELECT d.record_count, (SELECT COUNT(*) FROM dns_records r WHERE r.domain_id=d.id) AS actual_count FROM domains d WHERE d.public_id='domain-quota-namespace'")
+      expect(created[0]).toEqual({ record_count: 1, actual_count: 1 })
+
+      expect((await first.delete(`${path}/${winner.body.record.id}`).set('Idempotency-Key', dnsKey('namespace-delete'))).status).toBe(204)
+      const [removed] = await pool.query<(mysql.RowDataPacket & { record_count: number; actual_count: number })[]>("SELECT d.record_count, (SELECT COUNT(*) FROM dns_records r WHERE r.domain_id=d.id) AS actual_count FROM domains d WHERE d.public_id='domain-quota-namespace'")
+      expect(removed[0]).toEqual({ record_count: 0, actual_count: 0 })
+    } finally {
+      await pool.query("UPDATE plans SET record_limit=10 WHERE kind='subdomain'")
+      await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-namespace')")
+      await pool.query("DELETE FROM dns_operations WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-namespace')")
+      await pool.query("DELETE FROM domain_namespaces WHERE public_id='namespace-quota'")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-namespace')")
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-namespace')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-quota-namespace'")
+    }
+  })
+
+  it('atomically enforces root grant record quotas and synchronizes the domain count', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number })[]>("SELECT c.id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status, record_count) VALUES ('domain-quota-root',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-quota-root','quota-root.test','assigned',99)")
+    const fixture = await createActiveFixtureSubscription({ tag: 'quota-root', domainId: 'domain-quota-root', customerId: customers[0].id, serviceName: 'quota-root.test', kind: 'root' })
+    await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, order_id, plan_id, status, use_case, contact) VALUES ('grant-quota',(SELECT id FROM domains WHERE public_id='domain-quota-root'),?,?,?,'active','额度测试','first@example.com')", [customers[0].id, fixture.orderId, fixture.planId])
+    await pool.query("UPDATE plans SET record_limit=1 WHERE kind='root'")
+
+    try {
+      const path = '/api/portal/root-grants/grant-quota/records'
+      const [a, b] = await Promise.all([
+        first.post(path).set('Idempotency-Key', dnsKey('grant-quota')).send({ type: 'TXT', host: 'one', value: 'one', ttl: 600 }),
+        first.post(path).set('Idempotency-Key', dnsKey('grant-quota')).send({ type: 'TXT', host: 'two', value: 'two', ttl: 600 }),
+      ])
+      expect([a.status, b.status].sort()).toEqual([201, 409])
+      expect((a.status === 409 ? a : b).body.error.code).toBe('RECORD_LIMIT_REACHED')
+      const winner = a.status === 201 ? a : b
+      expect((await first.delete(`${path}/${winner.body.record.id}`).set('Idempotency-Key', dnsKey('grant-delete'))).status).toBe(204)
+      const [rows] = await pool.query<(mysql.RowDataPacket & { record_count: number; actual_count: number })[]>("SELECT d.record_count, (SELECT COUNT(*) FROM dns_records r WHERE r.domain_id=d.id) AS actual_count FROM domains d WHERE d.public_id='domain-quota-root'")
+      expect(rows[0]).toEqual({ record_count: 0, actual_count: 0 })
+    } finally {
+      await pool.query("UPDATE plans SET record_limit=100 WHERE kind='root'")
+      await pool.query("DELETE FROM dns_records WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-root')")
+      await pool.query("DELETE FROM dns_operations WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-root')")
+      await pool.query("DELETE FROM root_domain_grants WHERE public_id='grant-quota'")
+      await pool.query("UPDATE domains SET subscription_id=NULL, customer_id=NULL WHERE public_id='domain-quota-root'")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-root')")
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-quota-root')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-quota-root'")
+    }
+  })
+
+  it('returns compact order mutations and paginated portal collections', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-compact-order',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-compact-order','compact-order.test','available')")
+
+    try {
+      const created = await admin.post('/api/orders?compact=1').send({ customerId: customers[0].public_id, domainId: 'domain-compact-order', plan: 'subdomain', prefix: 'compact', cycle: 'monthly' })
+      expect(created.status).toBe(201)
+      expect(created.body).toMatchObject({ order: { serviceName: 'compact.compact-order.test', status: 'review' }, dashboard: expect.any(Object) })
+      expect(created.body.orders).toBeUndefined()
+      const cancelled = await admin.post(`/api/orders/${created.body.order.id}/cancel?compact=1`).send()
+      expect(cancelled.status).toBe(200)
+      expect(cancelled.body).toMatchObject({ order: { id: created.body.order.id, status: 'cancelled' }, dashboard: expect.any(Object) })
+
+      const orders = await first.get('/api/portal/domains/orders/mine?page=1&pageSize=10')
+      const grants = await first.get('/api/portal/root-grants?page=1&pageSize=10')
+      const domains = await first.get('/api/portal/domains')
+      const namespaces = await first.get('/api/portal/domains/namespaces/mine')
+      const resources = await first.get('/api/portal/domains/resources/mine')
+      const adminRecords = await admin.get('/api/domains/domain-3/records')
+      const adminGrants = await admin.get('/api/root-grants')
+      expect(orders.body).toMatchObject({ items: expect.any(Array), page: 1, pageSize: 10, total: expect.any(Number), totalPages: expect.any(Number) })
+      expect(grants.body).toMatchObject({ items: expect.any(Array), page: 1, pageSize: 10, total: expect.any(Number), totalPages: expect.any(Number) })
+      for (const response of [domains, namespaces, resources, adminRecords, adminGrants]) {
+        expect(response.body).toMatchObject({ items: expect.any(Array), page: 1, pageSize: 25, total: expect.any(Number), totalPages: expect.any(Number) })
+      }
+    } finally {
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-compact-order')")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-compact-order')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-compact-order'")
+    }
   })
 
   it('allows only one winner between a namespace reservation and root grant request', async () => {
@@ -1255,6 +1802,15 @@ describe.sequential('MySQL-backed portal workflow', () => {
 
     expect([namespace.status, grant.status].sort()).toEqual([201, 409])
     expect(namespace.status === 409 ? namespace.body.error.code : grant.body.error.code).toMatch(/^(ROOT_DOMAIN_OCCUPIED|ROOT_DOMAIN_HAS_NAMESPACES)$/)
+  })
+
+  it('safely replays the post-008 DDL migrations after an interrupted marker write', async () => {
+    const directory = fileURLToPath(new URL('./migrations', import.meta.url))
+    const files = (await readdir(directory)).filter(file => /^0(?:09|1[0-5])_.*\.sql$/.test(file)).sort()
+    const connection = await pool.getConnection()
+    try {
+      for (const file of files) await runMigrationStatements(connection, file, await readFile(join(directory, file), 'utf8'))
+    } finally { connection.release() }
   })
 
 })

@@ -35,6 +35,13 @@ describe('Aliyun credential vault', () => {
     expect(vault.decrypt(first)).toEqual({ accessKeyId: 'LTAI-test-id', accessKeySecret: 'secret-value' })
   })
 
+  it('encrypts SMTP passwords without exposing them in the envelope', () => {
+    const vault = new CredentialVault(keys, 'v1')
+    const envelope = vault.encryptSmtpPassword('smtp-secret-value')
+    expect(envelope.ciphertext).not.toContain('smtp-secret-value')
+    expect(vault.decryptSmtpPassword(envelope)).toBe('smtp-secret-value')
+  })
+
   it('rejects tampered ciphertext without leaking credential detail', () => {
     const vault = new CredentialVault(keys, 'v1')
     const envelope = vault.encrypt({ accessKeyId: 'LTAI-test-id', accessKeySecret: 'secret-value' })

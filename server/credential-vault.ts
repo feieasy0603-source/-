@@ -3,6 +3,7 @@ import { ApiError } from './errors.js'
 
 export interface AliyunCredentials { accessKeyId: string; accessKeySecret: string }
 export interface CredentialEnvelope { keyId: string; ciphertext: string; iv: string; authTag: string }
+interface SmtpSecret { password: string }
 
 function unavailable(): ApiError {
   return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用')
@@ -33,15 +34,35 @@ export class CredentialVault {
   }
 
   encrypt(credentials: AliyunCredentials): CredentialEnvelope {
+    return this.encryptValue(credentials)
+  }
+
+  private encryptValue(value: object): CredentialEnvelope {
     const key = this.keys.get(this.activeKeyId)
     if (!key) throw unavailable()
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm', key, iv)
-    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(credentials), 'utf8'), cipher.final()])
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()])
     return { keyId: this.activeKeyId, ciphertext: ciphertext.toString('base64'), iv: iv.toString('base64'), authTag: cipher.getAuthTag().toString('base64') }
   }
 
   decrypt(envelope: CredentialEnvelope): AliyunCredentials {
+    const value = this.decryptValue(envelope)
+    if (!credentials(value)) throw unavailable()
+    return value
+  }
+
+  encryptSmtpPassword(password: string): CredentialEnvelope {
+    return this.encryptValue({ password } satisfies SmtpSecret)
+  }
+
+  decryptSmtpPassword(envelope: CredentialEnvelope): string {
+    const value = this.decryptValue(envelope)
+    if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as Record<string, unknown>).password !== 'string') throw unavailable()
+    return (value as SmtpSecret).password
+  }
+
+  private decryptValue(envelope: CredentialEnvelope): unknown {
     try {
       if (!envelope || typeof envelope !== 'object') throw new Error('invalid envelope')
       const key = this.keys.get(envelope.keyId)
@@ -51,9 +72,7 @@ export class CredentialVault {
       if (!key || !ciphertext || !iv || !authTag) throw new Error('invalid envelope')
       const decipher = createDecipheriv('aes-256-gcm', key, iv)
       decipher.setAuthTag(authTag)
-      const value = JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'))
-      if (!credentials(value)) throw new Error('invalid credentials')
-      return value
+      return JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'))
     } catch {
       throw unavailable()
     }

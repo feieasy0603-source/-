@@ -67,3 +67,17 @@ describe('domain pool removal migration', () => {
     await expect(runMigrationStatements(connection, '009_other.sql', 'ALTER TABLE domains ADD COLUMN removed_at DATETIME(6)')).rejects.toBe(failure)
   })
 })
+
+describe('Light/Dark theme migration', () => {
+  it('can be retried after the theme column was added before its marker', async () => {
+    const sql = await readFile(new URL('./migrations/021_light_dark_theme.sql', import.meta.url), 'utf8')
+    const duplicateColumn = Object.assign(new Error('duplicate column'), { code: 'ER_DUP_FIELDNAME' })
+    const query = vi.fn()
+      .mockRejectedValueOnce(duplicateColumn)
+      .mockResolvedValueOnce([[{ COLUMN_TYPE: "enum('light','dark')", IS_NULLABLE: 'NO', COLUMN_DEFAULT: 'light', EXTRA: '' }], []])
+    const connection = { query } as unknown as PoolConnection
+
+    await expect(runMigrationStatements(connection, '021_light_dark_theme.sql', sql)).resolves.toBeUndefined()
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INFORMATION_SCHEMA.COLUMNS'), ['site_settings', 'theme_mode'])
+  })
+})

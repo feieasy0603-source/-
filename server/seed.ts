@@ -1,7 +1,8 @@
 import { pathToFileURL } from 'node:url'
 import type { PoolConnection } from 'mysql2/promise'
 import { hashPassword } from './auth.js'
-import { assertDatabaseConfig, loadConfig } from './config.js'
+import { assertDatabaseConfig, loadConfig, type ServerConfig } from './config.js'
+import { CredentialVault, type CredentialEnvelope } from './credential-vault.js'
 import { createDbPool } from './db.js'
 
 export function seedPlanRows() {
@@ -26,13 +27,83 @@ const domains = [
   ['domain-7', 'ali-7', 'framehub.cn', 'available'], ['domain-8', 'ali-8', 'cloudnote.cn', 'error'],
 ] as const
 
-async function seed(connection: PoolConnection): Promise<void> {
-  const config = loadConfig()
+interface SeedSourceInitialization {
+  name: string
+  provider: 'aliyun' | 'manual'
+  status: 'connected' | 'disabled'
+  credentialState: 'encrypted' | 'missing'
+  lastError: string | null
+  credentials?: CredentialEnvelope
+}
+
+type SeedCredentialConfig = Pick<ServerConfig,
+  'aliyunAccessKeyId' | 'aliyunAccessKeySecret' | 'aliyunAccountName' |
+  'credentialEncryptionKeys' | 'credentialEncryptionActiveKeyId'
+>
+
+export type SeedConfig = Pick<ServerConfig,
+  'adminEmail' | 'adminPassword' | 'isProduction' | 'seedDemoData' |
+  'aliyunAccessKeyId' | 'aliyunAccessKeySecret' | 'aliyunAccountName' |
+  'credentialEncryptionKeys' | 'credentialEncryptionActiveKeyId'
+>
+
+type SeedConnection = Pick<PoolConnection, 'execute'>
+
+export function seedSourceInitialization(config: SeedCredentialConfig): SeedSourceInitialization {
+  const hasAccessKeyId = Boolean(config.aliyunAccessKeyId)
+  const hasAccessKeySecret = Boolean(config.aliyunAccessKeySecret)
+  if (hasAccessKeyId !== hasAccessKeySecret) {
+    throw new Error('ALIYUN_ACCESS_KEY_ID and ALIYUN_ACCESS_KEY_SECRET must be configured together')
+  }
+  if (!hasAccessKeyId || !hasAccessKeySecret) {
+    return {
+      name: config.aliyunAccountName,
+      provider: 'manual',
+      status: 'disabled',
+      credentialState: 'missing',
+      lastError: '未配置阿里云凭据',
+    }
+  }
+  const vault = new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)
+  return {
+    name: config.aliyunAccountName,
+    provider: 'aliyun',
+    status: 'connected',
+    credentialState: 'encrypted',
+    lastError: null,
+    credentials: vault.encrypt({ accessKeyId: config.aliyunAccessKeyId!, accessKeySecret: config.aliyunAccessKeySecret! }),
+  }
+}
+
+async function seedDomainSource(connection: SeedConnection, config: SeedConfig): Promise<void> {
+  const source = seedSourceInitialization(config)
+  if (source.credentials) {
+    await connection.execute(
+      "INSERT INTO domain_sources (public_id, provider, name, config_summary, status, last_sync_at, last_error) VALUES ('source-aliyun', ?, ?, JSON_OBJECT('credentials', ?), ?, UTC_TIMESTAMP(6), NULL) ON DUPLICATE KEY UPDATE provider=VALUES(provider), name=VALUES(name), config_summary=VALUES(config_summary), status=VALUES(status), last_sync_at=VALUES(last_sync_at), last_error=NULL",
+      [source.provider, source.name, source.credentialState, source.status],
+    )
+    await connection.execute(
+      "INSERT INTO domain_source_credentials (source_id, key_id, ciphertext, iv, auth_tag) SELECT id, ?, ?, ?, ? FROM domain_sources WHERE public_id='source-aliyun' ON DUPLICATE KEY UPDATE key_id=VALUES(key_id), ciphertext=VALUES(ciphertext), iv=VALUES(iv), auth_tag=VALUES(auth_tag)",
+      [source.credentials.keyId, source.credentials.ciphertext, source.credentials.iv, source.credentials.authTag],
+    )
+    return
+  }
+  await connection.execute(
+    "INSERT IGNORE INTO domain_sources (public_id, provider, name, config_summary, status, last_sync_at, last_error) VALUES ('source-aliyun', ?, ?, JSON_OBJECT('credentials', ?), ?, NULL, ?)",
+    [source.provider, source.name, source.credentialState, source.status, source.lastError],
+  )
+}
+
+export async function seedDatabase(connection: SeedConnection, config: SeedConfig): Promise<void> {
+  if (config.isProduction && config.seedDemoData) throw new Error('SEED_DEMO_DATA=true is not allowed in production')
+
   const passwordHash = await hashPassword(config.adminPassword)
-  await connection.execute("INSERT INTO admins (email, password_hash, status) VALUES (?, ?, 'active') ON DUPLICATE KEY UPDATE email=VALUES(email)", [config.adminEmail.toLowerCase(), passwordHash])
+  await connection.execute("INSERT IGNORE INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail.toLowerCase(), passwordHash])
   for (const plan of seedPlanRows()) await connection.execute('INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), description=VALUES(description), monthly_price=VALUES(monthly_price), yearly_price=VALUES(yearly_price), record_limit=VALUES(record_limit)', [plan.publicId, plan.kind, plan.name, plan.description, plan.monthlyPrice, plan.yearlyPrice, plan.recordLimit])
+  await seedDomainSource(connection, config)
+  if (!config.seedDemoData) return
+
   for (const customer of customers) await connection.execute('INSERT INTO customers (public_id, name, company, email, phone, status) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), company=VALUES(company), email=VALUES(email), phone=VALUES(phone), status=VALUES(status)', [...customer])
-  await connection.execute("INSERT INTO domain_sources (public_id, provider, name, config_summary, status, last_sync_at) VALUES ('source-aliyun', 'aliyun', '统一阿里云账号', JSON_OBJECT('credentials','environment'), 'connected', UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE name=VALUES(name)")
   for (const domain of domains) await connection.execute('INSERT INTO domains (public_id, source_id, remote_id, name, status, synced_at) VALUES (?, (SELECT id FROM domain_sources WHERE public_id = ?), ?, ?, ?, UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE remote_id=VALUES(remote_id), name=VALUES(name)', [domain[0], 'source-aliyun', domain[1], domain[2], domain[3]])
 
   const orders = [
@@ -67,7 +138,7 @@ async function main() {
   assertDatabaseConfig(config)
   const pool = createDbPool(config.mysqlUrl)
   const connection = await pool.getConnection()
-  try { await connection.beginTransaction(); await seed(connection); await connection.commit(); console.log('Database seed complete') }
+  try { await connection.beginTransaction(); await seedDatabase(connection, config); await connection.commit(); console.log('Database seed complete') }
   catch (error) { await connection.rollback(); throw error }
   finally { connection.release(); await pool.end() }
 }

@@ -1,8 +1,10 @@
 import { KeyRound, LoaderCircle, LockKeyhole } from 'lucide-react'
 import { useState } from 'react'
 import { Button, Field } from './Ui'
+import { useSiteSettings } from '../site-branding'
 
 export function LoginScreen({ checking = false, error, onLogin }: { checking?: boolean; error?: string; onLogin: (email: string, password: string) => Promise<void> }) {
+  const branding = useSiteSettings()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
@@ -14,7 +16,7 @@ export function LoginScreen({ checking = false, error, onLogin }: { checking?: b
   }
   return <main className="login-screen">
     <section className="login-panel">
-      <div className="login-brand"><span className="brand__mark">澄</span><div><strong>澄域 DNS</strong><span>内部运营平台</span></div></div>
+      <div className="login-brand"><span className="brand__mark">{branding.brandMark}</span><div><strong>{branding.brandName}</strong><span>内部运营平台</span></div></div>
       {checking ? <div className="login-checking"><LoaderCircle className="spin" size={24} /><strong>正在检查登录状态</strong><span>正在连接内部 API 服务</span></div> : <>
         <header className="login-heading"><span><LockKeyhole size={20} /></span><div><h1>管理员登录</h1><p>仅限内部授权人员访问</p></div></header>
         <form onSubmit={submit} className="login-form">

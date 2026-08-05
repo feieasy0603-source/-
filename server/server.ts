@@ -4,29 +4,77 @@ import express from 'express'
 import { createApp } from './app.js'
 import { assertDatabaseConfig, loadConfig } from './config.js'
 import { createDbPool } from './db.js'
-import { createSmtpSender } from './notifications/mailer.js'
-import { runMaintenanceJobs } from './jobs.js'
+import { ManagedSmtpNotificationSender } from './notifications/mailer.js'
+import { CredentialVault } from './credential-vault.js'
+import { runDnsReconciliationJobs, runDomainRemovalJobs, runMaintenanceJobs, runNotificationJobs } from './jobs.js'
+import type { DnsProviderResolver } from './provider.js'
 
 const config = loadConfig()
 assertDatabaseConfig(config)
 const db = createDbPool(config.mysqlUrl)
 const app = createApp({ db, config })
+const providers = app.locals.providerResolver as DnsProviderResolver
 const staticDir = resolve('dist')
 if (existsSync(staticDir)) {
   app.use(express.static(staticDir))
   app.get(/^(?!\/api).*/, (_request, response) => response.sendFile(resolve(staticDir, 'index.html')))
 }
 const server = app.listen(config.port, config.host, () => console.log(`Chengyu DNS listening on http://${config.host}:${config.port}`))
-const sender = createSmtpSender(config)
-const maintenance = () => runMaintenanceJobs(db, sender).catch(error => console.error('Maintenance job failed', error))
-void maintenance()
+const sender = new ManagedSmtpNotificationSender(db, new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId), config)
+let maintenancePromise: Promise<unknown> | null = null
+let notificationPromise: Promise<unknown> | null = null
+let reconciliationPromise: Promise<unknown> | null = null
+let domainRemovalPromise: Promise<unknown> | null = null
+let stopping = false
+const maintenance = () => {
+  if (maintenancePromise || stopping) return
+  maintenancePromise = runMaintenanceJobs(db).catch(error => console.error('Maintenance job failed', error)).finally(() => { maintenancePromise = null })
+}
+const notifications = () => {
+  if (notificationPromise || stopping) return
+  notificationPromise = sender.isConfigured().then(configured => configured ? runNotificationJobs(db, sender) : undefined).catch(error => console.error('Notification job failed', error)).finally(() => { notificationPromise = null })
+}
+const reconciliation = () => {
+  if (reconciliationPromise || stopping) return
+  reconciliationPromise = runDnsReconciliationJobs(db, providers).catch(error => console.error('DNS reconciliation job failed', error)).finally(() => { reconciliationPromise = null })
+}
+const domainRemoval = () => {
+  if (domainRemovalPromise || stopping) return
+  domainRemovalPromise = runDomainRemovalJobs(db, providers).catch(error => console.error('Domain removal job failed', error)).finally(() => { domainRemovalPromise = null })
+}
+maintenance()
+notifications()
+reconciliation()
+domainRemoval()
 const maintenanceTimer = setInterval(maintenance, 60_000)
+const notificationTimer = setInterval(notifications, 5_000)
+const reconciliationTimer = setInterval(reconciliation, 60_000)
+const domainRemovalTimer = setInterval(domainRemoval, 60_000)
 maintenanceTimer.unref()
+notificationTimer.unref()
+reconciliationTimer.unref()
+domainRemovalTimer.unref()
 
 async function shutdown() {
+  if (stopping) return
+  stopping = true
   clearInterval(maintenanceTimer)
-  server.close()
+  clearInterval(notificationTimer)
+  clearInterval(reconciliationTimer)
+  clearInterval(domainRemovalTimer)
+  const drained = Promise.all([
+    new Promise<void>((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose())),
+    maintenancePromise,
+    notificationPromise,
+    reconciliationPromise,
+    domainRemovalPromise,
+  ])
+  let timeout: NodeJS.Timeout | undefined
+  const completed = await Promise.race([drained.then(() => true), new Promise<false>(resolveTimeout => { timeout = setTimeout(() => resolveTimeout(false), 30_000); timeout.unref() })])
+  if (timeout) clearTimeout(timeout)
+  if (!completed) server.closeAllConnections()
   await db.end()
 }
-process.on('SIGTERM', shutdown)
-process.on('SIGINT', shutdown)
+const handleSignal = () => { void shutdown().catch(error => { console.error('Graceful shutdown failed', error); process.exitCode = 1 }) }
+process.once('SIGTERM', handleSignal)
+process.once('SIGINT', handleSignal)

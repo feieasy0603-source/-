@@ -25,6 +25,130 @@ describe('API boundary', () => {
     expect(JSON.stringify(response.body)).not.toContain('AccessKey')
   })
 
+  it('reports readiness only when the database responds', async () => {
+    const readyDb = { query: vi.fn(async () => [[{ ready: 1 }], []]) } as unknown as Pool
+    const ready = await request(createApp({ db: readyDb })).get('/api/ready')
+    const missing = await request(createApp({ db: null })).get('/api/ready')
+    const outdatedDb = { query: vi.fn(async () => [[], []]) } as unknown as Pool
+    const outdated = await request(createApp({ db: outdatedDb })).get('/api/ready')
+    const unavailableDb = { query: vi.fn(async () => { throw new Error('connection refused') }) } as unknown as Pool
+    const unavailable = await request(createApp({ db: unavailableDb })).get('/api/ready')
+
+    expect(ready.status).toBe(200)
+    expect(ready.body).toEqual({ ok: true })
+    expect(ready.headers['cache-control']).toBe('no-store')
+    expect([missing.status, outdated.status, unavailable.status]).toEqual([503, 503, 503])
+    expect(missing.body).toEqual({ ok: false, reason: 'database_unavailable' })
+    expect(outdated.body).toEqual({ ok: false, reason: 'database_migration_required' })
+    expect(unavailable.body).toEqual({ ok: false, reason: 'database_unavailable' })
+    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['025_customer_audit_and_namespace_coexistence.sql'])
+  })
+
+  it('serves public site branding without requiring a session', async () => {
+    const db = { query: vi.fn(async () => [[{ brand_name: '测试 DNS', brand_mark: '测', admin_title: '测试管理端', portal_title: '测试门户', favicon_url: '/test.ico', theme_mode: 'dark' }], []]) } as unknown as Pool
+    const response = await request(createApp({ db })).get('/api/site-settings')
+
+    expect(response.status).toBe(200)
+    expect(response.headers['cache-control']).toBe('no-store')
+    expect(response.body).toMatchObject({ brandName: '测试 DNS', brandMark: '测', faviconUrl: '/test.ico', themeMode: 'dark' })
+  })
+
+  it('issues CSRF tokens and rejects untrusted or tokenless session writes in production', async () => {
+    const config = { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: true, allowedOrigins: ['https://admin.example.net'] }
+    const db = { query: vi.fn(async () => [{ affectedRows: 1 }, []]) } as unknown as Pool
+    const app = createApp({ db, config })
+    const issued = await request(app).get('/api/csrf')
+    const token = issued.body.token as string
+
+    expect(token).toHaveLength(43)
+    expect(issued.headers['set-cookie']?.[0]).toContain('chengyu_csrf=')
+    const reused = await request(app).get('/api/csrf').set('Cookie', `chengyu_csrf=${token}`)
+    expect(reused.body.token).toBe(token)
+    expect(reused.headers['set-cookie']).toBeUndefined()
+    expect((await request(app).post('/api/auth/logout').set('Origin', 'https://evil.example').set('Cookie', 'chengyu_session=session')).status).toBe(403)
+    expect((await request(app).post('/api/auth/logout').set('Origin', 'https://admin.example.net').set('Cookie', 'chengyu_session=session')).body.error.code).toBe('CSRF_TOKEN_INVALID')
+    expect((await request(app).post('/api/auth/login').set('Origin', 'https://admin.example.net').send({ email: 'admin@example.com', password: 'unused' })).body.error.code).toBe('CSRF_TOKEN_INVALID')
+    expect((await request(app).post('/api/auth/logout').set('Origin', 'https://admin.example.net').set('Cookie', `chengyu_session=session; chengyu_csrf=${token}`).set('x-csrf-token', token)).status).toBe(204)
+  })
+
+  it('returns bounded customer pages with totals', async () => {
+    const db = { query: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+      if (sql.startsWith('SELECT COUNT(*)')) return [[{ total: 26 }], []]
+      return [[{ public_id: 'customer-26', name: '末页客户', company: '示例公司', email: 'last@example.com', phone: '', status: 'active', created_at: new Date('2026-01-01Z'), domain_count: 2, order_count: 3 }], []]
+    }) } as unknown as Pool
+
+    const response = await request(createApp({ db })).get('/api/customers?page=2&pageSize=25').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ page: 2, pageSize: 25, total: 26, totalPages: 2, items: [{ id: 'customer-26', domainCount: 2, orderCount: 3 }] })
+    expect((db.query as ReturnType<typeof vi.fn>).mock.calls.some(([, values]) => Array.isArray(values) && values.includes(25))).toBe(true)
+  })
+
+  it('returns bounded, searchable DNS reconciliation pages', async () => {
+    const db = { query: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+      if (sql.startsWith('SELECT COUNT(*)')) return [[{ total: 26 }], []]
+      return [[{ id: 'dns-operation-26', domainId: 'domain-1', domainName: 'example.com', action: 'update', recordId: 'record-1', scope: 'admin', status: 'manual_review', attempts: 2, reconcileAttempts: 1, lastError: 'remote drift', createdAt: '2026-08-04 10:00:00', updatedAt: '2026-08-04 11:00:00', nextReconcileAt: null }], []]
+    }) } as unknown as Pool
+
+    const response = await request(createApp({ db })).get('/api/dns-operations?page=2&pageSize=25&query=example&status=manual_review').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ page: 2, pageSize: 25, total: 26, totalPages: 2, items: [{ id: 'dns-operation-26', status: 'manual_review', lastError: 'remote drift' }] })
+    expect((db.query as ReturnType<typeof vi.fn>).mock.calls).toContainEqual([expect.stringContaining('LIMIT ? OFFSET ?'), ['manual_review', 'example', '%example%', '%example%', '%example%', 25, 25]])
+  })
+
+  it('returns a settled DNS operation when manual reconciliation is repeated', async () => {
+    const db = { query: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+      if (sql.startsWith('SELECT id FROM dns_operations')) return [[], []]
+      if (sql.includes('FROM dns_operations o JOIN domains d')) return [[{ id: 'dns-operation-done', domainId: 'domain-1', domainName: 'example.com', action: 'create', recordId: 'record-1', scope: 'admin', status: 'succeeded', attempts: 1, reconcileAttempts: 1, lastError: null, createdAt: '2026-08-04 10:00:00', updatedAt: '2026-08-04 11:00:00', nextReconcileAt: null }], []]
+      throw new Error(`unexpected query: ${sql}`)
+    }) } as unknown as Pool
+
+    const response = await request(createApp({ db })).post('/api/dns-operations/dns-operation-done/reconcile').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body.operation).toMatchObject({ id: 'dns-operation-done', status: 'succeeded' })
+  })
+
+  it('bounds and scopes administrator order option searches', async () => {
+    const db = { query: vi.fn(async (sql: string) => {
+      if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+      if (sql.includes('FROM customers')) return [[{ id: 'customer-1', name: '测试客户', company: 'Acme', email: 'test@example.com', phone: '', status: 'active', createdAt: '2026-08-03' }], []]
+      throw new Error(`unexpected query: ${sql}`)
+    }) } as unknown as Pool
+
+    const response = await request(createApp({ db })).get('/api/order-options?query=Acme&kind=customers&limit=999').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ customers: [expect.objectContaining({ id: 'customer-1' })], domains: [] })
+    expect((db.query as ReturnType<typeof vi.fn>).mock.calls).toContainEqual([expect.stringContaining('LIMIT ?'), ['%Acme%', 50]])
+  })
+
+  it('uses the compact bootstrap mode without preloading paginated collections or DNS records', async () => {
+    const queries: string[] = []
+    const db = {
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql)
+        if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        if (sql.includes('error_domain_count')) return [[{ review_order_count: 0, active_subscription_count: 0, active_domain_count: 0, expiring_subscription_count: 0, expired_subscription_count: 0, confirmed_revenue: 0, error_domain_count: 0, latest_sync_at: null }], []]
+        if (sql.includes("WHERE status='error'")) return [[], []]
+        if (sql.includes('FROM plans')) return [[{ kind: 'subdomain', name: '二级域名解析', description: '测试', monthly_price: 6, yearly_price: 60, record_limit: 10 }], []]
+        if (sql.includes('FROM activities')) return [[], []]
+        throw new Error(`unexpected query: ${sql}`)
+      }),
+    } as unknown as Pool
+
+    const response = await request(createApp({ db })).get('/api/bootstrap?compact=1').set('Cookie', 'chengyu_session=admin-token')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ customers: [], domains: [], orders: [], subscriptions: [], records: [] })
+    expect(queries.some(sql => sql.includes('FROM dns_records'))).toBe(false)
+    expect(queries.some(sql => sql.includes('FROM customers'))).toBe(false)
+  })
+
   it('reports a service outage when portal registration has no database', async () => {
     const response = await request(createApp({ db: null })).post('/api/portal/auth/register').send({ email: 'customer@example.com', password: 'correct horse battery staple' })
     expect(response.status).toBe(503)
@@ -73,7 +197,7 @@ describe('API boundary', () => {
 
   it('lets a customer update auto-renewal only through the portal session', async () => {
     const queries: string[] = []
-    const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool
+    const db = { query: async (sql: string) => { queries.push(sql); if (sql.includes('FROM user_sessions')) return [[{ user_id: 9, customer_id: 12, email: 'customer@example.com' }], []]; if (sql.startsWith('SELECT s.id FROM subscriptions')) return [[{ id: 5 }], []]; if (sql.startsWith('UPDATE subscriptions')) return [{ affectedRows: 1 }, []]; return [[], []] } } as unknown as Pool
     const response = await request(createApp({ db, config: { port: 4173, host: '127.0.0.1', trustProxy: 'loopback', mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: false } }))
       .patch('/api/portal/domains/namespaces/namespace-1/renewal').set('Cookie', 'chengyu_portal_session=portal-token').send({ enabled: false })
     expect(response.status).toBe(200)
@@ -199,16 +323,19 @@ describe('API boundary', () => {
       query: async (sql: string) => {
         if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        if (sql.startsWith('INSERT INTO dns_operations')) return [{ insertId: 91 }, []]
+        if (sql.startsWith('UPDATE dns_operations')) return [{ affectedRows: 1 }, []]
         return [[], []]
       },
       getConnection: async () => connection,
     } as unknown as Pool
     const dnsProvider = {
+      listRecords: vi.fn(async () => []),
       createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
       deleteRecord: vi.fn(async () => undefined),
     } as unknown as DnsProvider
 
-    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').set('Idempotency-Key', 'route-create-failure-0001').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
 
     expect(response.status).toBe(500)
     expect(rollback).toHaveBeenCalledOnce()
@@ -216,7 +343,7 @@ describe('API boundary', () => {
     expect(dnsProvider.deleteRecord).toHaveBeenCalledWith({ remoteId: 'zone-1', name: 'example.com' }, 'rr-new')
   })
 
-  it('does not compensate a committed DNS create when response loading fails', async () => {
+  it('keeps a non-compact DNS response inside the local transaction', async () => {
     const connection = {
       beginTransaction: vi.fn(async () => undefined),
       commit: vi.fn(async () => undefined),
@@ -226,6 +353,8 @@ describe('API boundary', () => {
         if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
         if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        if (sql.startsWith('UPDATE dns_operations')) return [{ affectedRows: 1 }, []]
+        if (sql.startsWith('SELECT public_id, kind')) throw new Error('state loading failed')
         return [[], []]
       }),
     }
@@ -233,20 +362,25 @@ describe('API boundary', () => {
       query: async (sql: string) => {
         if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        if (sql.includes('WHERE active_domain_id=')) return [[], []]
+        if (sql.startsWith('INSERT INTO dns_operations')) return [{ insertId: 92 }, []]
+        if (sql.startsWith('UPDATE dns_operations')) return [{ affectedRows: 1 }, []]
         throw new Error('state loading failed')
       },
       getConnection: async () => connection,
     } as unknown as Pool
     const dnsProvider = {
+      listRecords: vi.fn(async () => []),
       createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
       deleteRecord: vi.fn(async () => undefined),
     } as unknown as DnsProvider
 
-    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').set('Idempotency-Key', 'route-create-compensate-0001').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
 
     expect(response.status).toBe(500)
-    expect(connection.commit).toHaveBeenCalledOnce()
-    expect(dnsProvider.deleteRecord).not.toHaveBeenCalled()
+    expect(connection.commit).not.toHaveBeenCalled()
+    expect(connection.rollback).toHaveBeenCalledOnce()
+    expect(dnsProvider.deleteRecord).toHaveBeenCalledOnce()
   })
 
   it('marks a DNS error without remote compensation when commit outcome is uncertain', async () => {
@@ -260,6 +394,7 @@ describe('API boundary', () => {
         if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []]
         if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        if (sql.startsWith('UPDATE dns_operations')) return [{ affectedRows: 1 }, []]
         return [[], []]
       }),
     }
@@ -268,17 +403,20 @@ describe('API boundary', () => {
       query: async (sql: string) => {
         if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
+        if (sql.startsWith('INSERT INTO dns_operations')) return [{ insertId: 93 }, []]
+        if (sql.startsWith('UPDATE dns_operations')) return [{ affectedRows: 1 }, []]
         writes.push(sql)
         return [[], []]
       },
       getConnection: async () => connection,
     } as unknown as Pool
     const dnsProvider = {
+      listRecords: vi.fn(async () => []),
       createRecord: vi.fn(async (_zone, record) => ({ remoteId: 'rr-new', ...record })),
       deleteRecord: vi.fn(async () => undefined),
     } as unknown as DnsProvider
 
-    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
+    const response = await request(createApp({ db, dnsProvider })).post('/api/domains/domain-1/records').set('Cookie', 'chengyu_session=admin-token').set('Idempotency-Key', 'route-create-commit-0001').send({ type: 'A', host: '@', value: '192.0.2.1', ttl: 600 })
 
     expect(response.status).toBe(500)
     expect(dnsProvider.deleteRecord).not.toHaveBeenCalled()

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { LogOut, Menu, ServerCog, ShieldCheck, X } from 'lucide-react'
+import { LogOut, Menu, Moon, ServerCog, ShieldCheck, Sun, X } from 'lucide-react'
+import { setThemeMode, useSiteSettings, useThemeMode } from '../site-branding'
 
 export interface NavItem { id: string; label: string; icon: ReactNode }
 
@@ -17,6 +18,8 @@ export function AppShell({ kind, items, activePage, onPageChange, title, subtitl
   onLogout?: () => void
   identity: { name: string; detail: string; avatar: string }
 }) {
+  const branding = useSiteSettings()
+  const themeMode = useThemeMode()
   const mobileDialogRef = useRef<HTMLDialogElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -32,8 +35,10 @@ export function AppShell({ kind, items, activePage, onPageChange, title, subtitl
     }
   }, [mobileOpen])
   useEffect(() => () => { if (mobileDialogRef.current?.open) mobileDialogRef.current.close() }, [])
+  const nextThemeMode = themeMode === 'light' ? 'dark' : 'light'
+  const themeLabel = nextThemeMode === 'dark' ? '切换到暗黑模式' : '切换到 Light 模式'
   const nav = <>
-    <div className="brand"><span className="brand__mark">澄</span><div><strong>澄域 DNS</strong><span>{kind === 'admin' ? '运营管理端' : '客户门户'}</span></div></div>
+    <div className="brand"><span className="brand__mark">{branding.brandMark}</span><div className="brand__copy"><strong>{branding.brandName}</strong><span>{kind === 'admin' ? '运营管理端' : '客户门户'}</span></div><button type="button" className="icon-button sidebar-theme-toggle" onClick={() => setThemeMode(nextThemeMode)} aria-label={themeLabel} title={themeLabel}>{themeMode === 'light' ? <Moon size={16} /> : <Sun size={16} />}</button></div>
     <div className="provider-status"><span className="provider-status__icon">{kind === 'admin' ? <ServerCog size={17} /> : <ShieldCheck size={17} />}</span><div><strong>{kind === 'admin' ? '阿里云云解析' : '解析服务在线'}</strong><span><i />{kind === 'admin' ? '多账号域名来源' : '由平台统一托管'}</span></div></div>
     <nav className="sidebar__nav" aria-label="主要导航"><span className="nav-group-label">{kind === 'admin' ? '运营工作台' : '客户中心'}</span>{items.map(item => <button key={item.id} className={activePage === item.id ? 'is-active' : ''} aria-current={activePage === item.id ? 'page' : undefined} onClick={() => { onPageChange(item.id); onMobileOpenChange(false) }}>{item.icon}<span>{item.label}</span></button>)}</nav>
     <div className="sidebar__footer"><span className="avatar">{identity.avatar}</span><div><strong>{identity.name}</strong><span>{identity.detail}</span></div></div>

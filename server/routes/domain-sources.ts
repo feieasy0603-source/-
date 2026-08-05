@@ -61,6 +61,10 @@ interface SyncDomainRow extends RowDataPacket {
   remote_id: string
 }
 
+interface LocalRecordRow extends RowDataPacket {
+  remote_id: string
+}
+
 type ZoneOwnership =
   | { state: 'eligible' }
   | { state: 'imported'; domain: LocalDomainRow }
@@ -259,14 +263,19 @@ async function writableSource(connection: PoolConnection, sourceId: number): Pro
 
 async function refreshLocalRecords(connection: PoolConnection, provider: DnsProvider, domainId: number, zone: TrustedZone): Promise<void> {
   const records = await provider.listRecords({ remoteId: zone.remoteId, name: zone.name })
-  await connection.query('DELETE FROM dns_records WHERE domain_id=?', [domainId])
+  const [localRows] = await connection.query<LocalRecordRow[]>('SELECT remote_id FROM dns_records WHERE domain_id=? FOR UPDATE', [domainId])
+  const remoteIds = new Set(records.map(record => record.remoteId))
   for (const record of records) {
     await connection.query(
-      "INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'aliyun')",
+      "INSERT INTO dns_records (public_id, domain_id, remote_id, type, host, value, ttl, priority, enabled, source, namespace_id, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'aliyun', NULL, NULL) ON DUPLICATE KEY UPDATE type=VALUES(type), host=VALUES(host), value=VALUES(value), ttl=VALUES(ttl), priority=VALUES(priority), enabled=VALUES(enabled)",
       [`record-${randomUUID()}`, domainId, record.remoteId, record.type, record.host, record.value, record.ttl, record.priority ?? null],
     )
   }
-  await connection.query('UPDATE domains SET record_count=? WHERE id=?', [records.length, domainId])
+  const missingRemoteIds = localRows.map(record => record.remote_id).filter(remoteId => !remoteIds.has(remoteId))
+  if (missingRemoteIds.length) {
+    await connection.query(`DELETE FROM dns_records WHERE domain_id=? AND remote_id IN (${missingRemoteIds.map(() => '?').join(',')})`, [domainId, ...missingRemoteIds])
+  }
+  await connection.query('UPDATE domains SET record_count=(SELECT COUNT(*) FROM dns_records WHERE domain_id=?) WHERE id=?', [domainId, domainId])
 }
 
 async function importSelectedDomains(db: Pool, sourceId: number, zones: TrustedZone[], provider: DnsProvider): Promise<ImportDomainsResult> {
@@ -282,7 +291,7 @@ async function importSelectedDomains(db: Pool, sourceId: number, zones: TrustedZ
         if (state.state === 'conflict') {
           result.conflicts.push({ remoteId: zone.remoteId, name: zone.name, sourceName: state.sourceName })
         } else if (state.state === 'removed') {
-          await connection.query("UPDATE domains SET removed_at=NULL, remote_id=?, name=?, synced_at=UTC_TIMESTAMP(6), status=IF(customer_id IS NULL,'available','assigned'), error_source=NULL WHERE id=?", [zone.remoteId, zone.name, state.domain.id])
+          await connection.query("UPDATE domains SET removed_at=NULL, remote_id=?, name=?, synced_at=UTC_TIMESTAMP(6), status=IF(error_source='dns' OR EXISTS (SELECT 1 FROM dns_operations pending WHERE pending.active_domain_id=domains.id),'error',IF(customer_id IS NULL,'available','assigned')), error_source=IF(error_source='dns' OR EXISTS (SELECT 1 FROM dns_operations pending WHERE pending.active_domain_id=domains.id),'dns',NULL) WHERE id=?", [zone.remoteId, zone.name, state.domain.id])
           await refreshLocalRecords(connection, provider, state.domain.id, zone)
           result.restored.push(zone.name)
         } else if (state.state === 'imported') {

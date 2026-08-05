@@ -11,9 +11,9 @@ export async function activatePaidOrder(connection: PoolConnection, order: Payab
 
   if (activation.subscription) {
     subscriptionId = activation.subscription.id
-    await connection.query(`UPDATE subscriptions SET order_id=?, cycle=?, status='active', expires_at=DATE_ADD(GREATEST(expires_at, UTC_DATE()), INTERVAL ${interval}) WHERE id=?`, [order.id, order.cycle, subscriptionId])
+    await connection.query(`UPDATE subscriptions SET order_id=?, plan_id=?, cycle=?, status='active', expires_at=DATE_ADD(GREATEST(expires_at, UTC_DATE()), INTERVAL ${interval}) WHERE id=?`, [order.id, order.plan_id, order.cycle, subscriptionId])
   } else {
-    const [created] = await connection.query<ResultSetHeader>(`INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, cycle, status, started_at, expires_at, auto_renew) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL ${interval}), TRUE)`, [`subscription-${randomUUID()}`, order.id, order.customer_id, order.domain_id, order.service_name, order.plan_kind, order.cycle])
+    const [created] = await connection.query<ResultSetHeader>(`INSERT INTO subscriptions (public_id, order_id, customer_id, domain_id, service_name, plan_kind, plan_id, cycle, status, started_at, expires_at, auto_renew) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', UTC_DATE(), DATE_ADD(UTC_DATE(), INTERVAL ${interval}), TRUE)`, [`subscription-${randomUUID()}`, order.id, order.customer_id, order.domain_id, order.service_name, order.plan_kind, order.plan_id, order.cycle])
     subscriptionId = created.insertId
   }
 
