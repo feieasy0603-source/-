@@ -90,6 +90,12 @@ describe('credential encryption configuration', () => {
     ])
   })
 
+  it('binds production deployments to all interfaces unless HOST is explicit', () => {
+    expect(loadConfig({ NODE_ENV: 'production' }).host).toBe('0.0.0.0')
+    expect(loadConfig({ NODE_ENV: 'development' }).host).toBe('127.0.0.1')
+    expect(loadConfig({ NODE_ENV: 'production', HOST: '127.0.0.1' }).host).toBe('127.0.0.1')
+  })
+
   it.each([
     ['missing', undefined],
     ['default', 'admin@example.com'],

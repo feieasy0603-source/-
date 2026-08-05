@@ -24,9 +24,9 @@
 - 就绪检查：`/api/ready`
 - 前端构建产物：`dist/`
 - 服务端构建产物：`dist-server/`
-- 生产入口：`dist-server/server/server.js`，等价命令为 `npm run server`
+- 生产入口：`scripts/start-production.mjs`，标准命令为 `npm start`（`npm run server` 兼容同一入口）
 
-应用默认只监听 `127.0.0.1:4173`，不应直接暴露到公网。静态页面与 API 必须使用同一版本发布。
+生产环境未设置 `HOST` 时默认监听 `0.0.0.0:4173`，适合容器和云平台；同机 Nginx 反代必须显式设置 `HOST=127.0.0.1`。静态页面与 API 必须使用同一版本发布。
 
 ## 2. 环境要求
 
@@ -38,7 +38,7 @@
 - 可解析到服务器的域名和有效 TLS 证书
 - 服务器可访问 MySQL、阿里云 DNS API、SMTP 服务及支付宝网关
 
-构建需要 TypeScript、Vite 和 `tsx` 等开发依赖。即使 `.env` 中设置了 `NODE_ENV=production`，安装阶段也要执行 `npm ci --include=dev`，不能直接使用会省略开发依赖的生产安装。
+从 Git 源码现场构建需要 TypeScript、Vite 和 `tsx` 等开发依赖，因此安装阶段使用 `npm ci --include=dev`。通过 `npm run package:deploy` 生成的压缩部署包已携带构建产物和编译后的迁移工具，服务器只需 `npm ci --omit=dev`。
 
 ## 3. 创建数据库
 
@@ -112,7 +112,7 @@ SMTP_FROM=澄域 DNS <dns@example.com>
 | 变量 | 生产要求 | 默认值/示例 | 说明 |
 | --- | --- | --- | --- |
 | `NODE_ENV` | 必填 | `production` | 控制 Secure Cookie、CSRF 和生产配置校验。 |
-| `HOST` | 建议显式设置 | `127.0.0.1` | Nginx 与应用同机时保持回环地址。 |
+| `HOST` | 建议显式设置 | 生产默认 `0.0.0.0` | 容器/云平台使用 `0.0.0.0`；Nginx 与应用同机时设置 `127.0.0.1`。 |
 | `PORT` | 建议显式设置 | `4173` | Node.js 监听端口。 |
 | `TRUST_PROXY` | 必填 | `loopback` | 仅一层本机代理时使用；代理在其他网段时按 Express 可信代理规则精确配置，禁止无条件使用 `true`。 |
 | `PUBLIC_BASE_URL` | 公网部署必填 | `https://dns.example.com` | 门户公开地址，也是支付宝回调和返回地址的基址；其 Origin 会自动加入可信来源。 |
@@ -154,17 +154,17 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 
 ## 5. 首次上线
 
-当前脚本从源码目录读取 SQL 迁移并使用 `tsx` 执行，因此部署目录必须保留 `server/migrations/`，并安装开发依赖。
+从 Git 仓库或完整源码目录首次部署：
 
 ```bash
 cd /opt/chengyu-dns
 npm ci --include=dev
 npm run typecheck
 npm test -- --run
+npm run build
 npm run db:migrate
 npm run db:seed
-npm run build
-NODE_ENV=production npm run server
+npm start
 ```
 
 顺序说明：
@@ -172,10 +172,46 @@ NODE_ENV=production npm run server
 1. `db:migrate` 使用 MySQL 命名锁串行执行迁移，可安全应对多个发布实例同时启动迁移。
 2. `db:seed` 初始化缺失的管理员、默认套餐和已配置的域名源；不会覆盖现有管理员密码。
 3. 生产 seed 不写入示例客户、订单、订阅、域名或 DNS 记录。
-4. `build` 同时生成 `dist/` 和 `dist-server/`。
-5. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
+4. `build` 同时生成 `dist/`、`dist-server/`，并把 SQL 迁移复制到服务端构建目录。
+5. `npm start` 会在启动服务前再次幂等检查迁移，避免上传新代码后漏跑数据库升级。
+6. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
 
-不需要在生产机器执行测试时，可以在 CI 中完成 `typecheck`、测试和构建，但发布包仍须包含同一次提交生成的 `dist/`、`dist-server/`、`server/migrations/`、`package.json` 和锁文件。
+不需要在生产机器执行测试时，可以在 CI 中完成 `typecheck`、测试和构建，但发布包必须使用同一次提交生成的前端、服务端和迁移文件。
+
+### 源码压缩上传部署
+
+不要手工压缩桌面目录，也不要复用旧 `dist/`。在最新源码根目录执行：
+
+```bash
+npm ci --include=dev
+npm run package:deploy
+```
+
+生成文件：
+
+```text
+artifacts/chengyu-dns-deploy-0.1.0.zip
+```
+
+该 ZIP 同时包含源码、`dist/`、`dist-server/`、编译后的 SQL 迁移、锁文件和部署说明，并固定排除 `.env`、`.git`、`node_modules`、日志、旧压缩包及其他本地文件。服务器解压后执行：
+
+```bash
+cp .env.example .env
+# 编辑 .env，替换全部生产占位值
+chmod 600 .env
+npm ci --omit=dev
+npm run deploy:init   # 仅首次部署或全新数据库执行
+npm start
+```
+
+后续覆盖上传无需再次 seed，只需保留服务器原有 `.env`，然后执行：
+
+```bash
+npm ci --omit=dev
+npm start
+```
+
+`npm start` 会自动执行幂等迁移，再启动 API、前端静态资源和后台 worker。容器/云平台设置 `HOST=0.0.0.0`；同机 Nginx 设置 `HOST=127.0.0.1`。上传平台若提供独立配置栏，应把 `.env` 内容录入平台密钥变量，不要把真实 `.env` 塞进压缩包。
 
 ## 6. Nginx HTTPS 反向代理
 
@@ -237,7 +273,7 @@ User=chengyu-dns
 Group=chengyu-dns
 WorkingDirectory=/opt/chengyu-dns
 EnvironmentFile=/opt/chengyu-dns/.env
-ExecStart=/usr/bin/node /opt/chengyu-dns/dist-server/server/server.js
+ExecStart=/usr/bin/node /opt/chengyu-dns/scripts/start-production.mjs
 ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent http://127.0.0.1:4173/api/ready >/dev/null && exit 0; sleep 1; done; exit 1'
 Restart=on-failure
 RestartSec=5
