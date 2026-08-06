@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
 import express from 'express'
 import { createApp } from './app.js'
@@ -9,7 +10,9 @@ import { CredentialVault } from './credential-vault.js'
 import { runDnsReconciliationJobs, runDomainRemovalJobs, runMaintenanceJobs, runNotificationJobs } from './jobs.js'
 import type { DnsProviderResolver } from './provider.js'
 
-const config = loadConfig()
+const loadedConfig = loadConfig()
+const generatedSetupToken = loadedConfig.setupToken ? undefined : randomBytes(24).toString('base64url')
+const config = { ...loadedConfig, setupToken: loadedConfig.setupToken ?? generatedSetupToken }
 assertDatabaseConfig(config)
 const db = createDbPool(config.mysqlUrl)
 const app = createApp({ db, config })
@@ -19,7 +22,17 @@ if (existsSync(staticDir)) {
   app.use(express.static(staticDir))
   app.get(/^(?!\/api).*/, (_request, response) => response.sendFile(resolve(staticDir, 'index.html')))
 }
-const server = app.listen(config.port, config.host, () => console.log(`Chengyu DNS listening on http://${config.host}:${config.port}`))
+const server = app.listen(config.port, config.host, async () => {
+  console.log(`Chengyu DNS listening on http://${config.host}:${config.port}`)
+  try {
+    const [admins] = await db.query('SELECT 1 FROM admins LIMIT 1')
+    if (Array.isArray(admins) && admins.length === 0) {
+      console.log('No administrator account was found. Open /admin.html to complete first-time setup.')
+      if (generatedSetupToken) console.log(`One-time setup code: ${generatedSetupToken}`)
+      else console.log('Use the setup code configured through SETUP_TOKEN.')
+    }
+  } catch (error) { console.error('Unable to check first-time setup status', error) }
+})
 const sender = new ManagedSmtpNotificationSender(db, new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId), config)
 let maintenancePromise: Promise<unknown> | null = null
 let notificationPromise: Promise<unknown> | null = null

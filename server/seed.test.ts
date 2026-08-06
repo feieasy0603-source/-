@@ -75,6 +75,13 @@ describe('database seed data', () => {
     expect(statements.some(sql => /\b(?:customers|domains|orders|subscriptions|dns_records|activities)\b/.test(sql))).toBe(false)
   })
 
+  it('leaves the administrator table empty when legacy credentials are not configured', async () => {
+    const { connection, statements } = recordingConnection()
+    await seedDatabase(connection, { ...seedConfig, adminEmail: '', adminPassword: '' })
+    expect(statements.some(sql => sql.includes('INTO admins'))).toBe(false)
+    expect(statements.some(sql => sql.includes('INTO plans'))).toBe(true)
+  })
+
   it('writes sample business data only when explicitly enabled outside production', async () => {
     const { connection, statements } = recordingConnection()
 

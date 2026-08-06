@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { assertDatabaseConfig, loadConfig } from './config.js'
 
 const validKey = Buffer.alloc(32, 1).toString('base64')
+const appSecret = 'an-application-secret-that-is-at-least-32-characters'
 const productionEnv = {
   NODE_ENV: 'production',
   MYSQL_URL: 'mysql://user:password@127.0.0.1:3306/chengyu_dns',
@@ -63,11 +64,24 @@ describe('credential encryption configuration', () => {
     expect(() => assertDatabaseConfig(loadConfig(productionEnv))).toThrow('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
   })
 
-  it.each([
-    [{ ...validProductionEnv, SMTP_FROM: '' }],
-    [{ ...validProductionEnv, SMTP_HOST: '' }],
-  ])('requires SMTP host and sender configuration in production', env => {
-    expect(() => assertDatabaseConfig(loadConfig(env))).toThrow('SMTP_HOST and SMTP_FROM must be configured in production')
+  it('derives stable, purpose-separated runtime keys from APP_SECRET', () => {
+    const first = loadConfig({ APP_SECRET: appSecret })
+    const second = loadConfig({ APP_SECRET: appSecret })
+    expect(first.sessionSecret).toBe(second.sessionSecret)
+    expect(first.credentialEncryptionKeys).toEqual(second.credentialEncryptionKeys)
+    expect(first.credentialEncryptionActiveKeyId).toBe('app')
+    expect(first.credentialEncryptionKeys.app).not.toBe(first.sessionSecret)
+  })
+
+  it('keeps explicit legacy keys when APP_SECRET is also configured', () => {
+    const config = loadConfig({ APP_SECRET: appSecret, SESSION_SECRET: productionEnv.SESSION_SECRET, CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ v1: validKey }), CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID: 'v1' })
+    expect(config.sessionSecret).toBe(productionEnv.SESSION_SECRET)
+    expect(config.credentialEncryptionKeys).toEqual({ v1: validKey })
+    expect(config.credentialEncryptionActiveKeyId).toBe('v1')
+  })
+
+  it('allows SMTP to be configured after production startup', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, SMTP_HOST: '', SMTP_FROM: '' }))).not.toThrow()
   })
 
   it('accepts SMTP host and sender configuration in production without SMTP authentication', () => {
@@ -76,6 +90,10 @@ describe('credential encryption configuration', () => {
 
   it('allows development startup without SMTP configuration', () => {
     expect(() => assertDatabaseConfig(loadConfig({ NODE_ENV: 'development', MYSQL_URL: productionEnv.MYSQL_URL }))).not.toThrow()
+  })
+
+  it('starts production with APP_SECRET and no preconfigured administrator', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ NODE_ENV: 'production', MYSQL_URL: productionEnv.MYSQL_URL, APP_SECRET: appSecret, PUBLIC_BASE_URL: 'https://dns.example.test' }))).not.toThrow()
   })
 
   it('derives the public origin and merges explicitly allowed administration origins', () => {
@@ -96,16 +114,19 @@ describe('credential encryption configuration', () => {
     expect(loadConfig({ NODE_ENV: 'production', HOST: '127.0.0.1' }).host).toBe('127.0.0.1')
   })
 
+  it('allows the first administrator to be omitted for browser setup', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: undefined, ADMIN_PASSWORD: undefined }))).not.toThrow()
+  })
+
   it.each([
-    ['missing', undefined],
     ['default', 'admin@example.com'],
     ['sample placeholder', 'replace-with-admin-email'],
-  ])('rejects a %s production administrator email', (_label, adminEmail) => {
+  ])('rejects a %s legacy administrator email', (_label, adminEmail) => {
     expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: adminEmail }))).toThrow('ADMIN_EMAIL')
   })
 
   it('rejects an invalid production administrator email', () => {
-    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: 'not-an-email' }))).toThrow('ADMIN_EMAIL must be a valid email address in production')
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: 'not-an-email' }))).toThrow('ADMIN_EMAIL must be a valid email address')
   })
 
   it.each([
@@ -123,7 +144,11 @@ describe('credential encryption configuration', () => {
   })
 
   it('rejects a short production administrator password', () => {
-    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_PASSWORD: 'short-pass' }))).toThrow('ADMIN_PASSWORD must be between 12 and 1024 characters in production')
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_PASSWORD: 'short' }))).toThrow('ADMIN_PASSWORD must be between 8 and 1024 characters')
+  })
+
+  it('rejects a weak configured setup token', () => {
+    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, SETUP_TOKEN: 'too-short' }))).toThrow('SETUP_TOKEN must be at least 16 characters')
   })
 
   it('rejects production demo data seeding', () => {

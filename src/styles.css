@@ -564,6 +564,12 @@ td small { display: block; margin-top: 3px; color: var(--muted); }
 .login-checking svg { color: var(--brand); }
 .login-checking strong { margin-top: 13px; color: var(--ink); }
 .login-checking span { margin-top: 2px; font-size: 12px; }
+.setup-panel { width: min(480px, 100%); }
+.setup-heading { padding-bottom: 14px; }
+.setup-assurance { display: flex; align-items: flex-start; gap: 10px; margin: 0 22px; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--brand) 20%, var(--border)); border-radius: 8px; color: var(--muted); background: var(--brand-soft); font-size: 12px; line-height: 1.55; }
+.setup-assurance svg { flex: 0 0 auto; margin-top: 1px; color: var(--brand-deep); }
+.setup-assurance span { display: flex; flex-direction: column; }
+.setup-assurance strong { color: var(--ink); }
 
 .toolbar-note { color: var(--muted); font-size: 12px; }
 .portal-login-panel { width: min(440px, 100%); }

@@ -24,7 +24,7 @@ try {
     await stat(source)
     await cp(source, join(stagingProject, basename(item)), { recursive: true })
   }
-  await writeFile(join(stagingProject, 'DEPLOY.txt'), `澄域 DNS 压缩部署包\n\n1. 复制 .env.example 为 .env 并填写真实生产配置。\n2. 安装运行依赖：npm ci --omit=dev\n3. 首次部署初始化：npm run deploy:init\n4. 启动服务：npm start\n5. 就绪检查：GET /api/ready\n\n容器或云平台设置 HOST=0.0.0.0；同机 Nginx 反代可设置 HOST=127.0.0.1。\n真实 .env、node_modules、Git 数据和旧压缩包不会包含在本部署包中。\n`, 'utf8')
+  await writeFile(join(stagingProject, 'DEPLOY.txt'), `澄域 DNS 压缩部署包\n\n1. 复制 .env.example 为 .env，至少填写 MYSQL_URL、PUBLIC_BASE_URL、APP_SECRET。\n2. 安装运行依赖：npm ci --omit=dev\n3. 首次部署初始化：npm run deploy:init\n4. 启动服务：npm start\n5. 查看启动日志中的 One-time setup code，打开 /admin.html 创建首个管理员。\n6. 就绪检查：GET /api/ready\n\n容器或云平台设置 HOST=0.0.0.0；同机 Nginx 反代可设置 HOST=127.0.0.1。SMTP、阿里云和支付可在首次登录后继续配置。\n真实 .env、node_modules、Git 数据和旧压缩包不会包含在本部署包中。\n`, 'utf8')
   await mkdir(archiveDir, { recursive: true })
   await rm(archivePath, { force: true })
   const zipped = spawnSync('zip', ['-q', '-r', archivePath, '.'], { cwd: stagingProject, encoding: 'utf8' })

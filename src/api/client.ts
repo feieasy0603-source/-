@@ -59,6 +59,8 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
   const createAdminOrder = ({ customerId, domainId, plan, planId, cycle, prefix, amount }: AdminOrderInput) => request<OrderMutationResponse>('/api/orders?compact=1', { method: 'POST', body: JSON.stringify({ customerId, domainId, plan, planId, cycle, prefix, amount }) })
 
   return {
+    setupStatus: () => request<{ required: boolean }>('/api/setup/status'),
+    setupAdmin: (setupToken: string, email: string, password: string) => request<{ admin: { email: string }; message: string }>('/api/setup/admin', { method: 'POST', body: JSON.stringify({ setupToken, email, password }) }),
     getSession: () => request<{ user: { id: number; email?: string } }>('/api/me'),
     login: (email: string, password: string) => request<{ user: { id: number; email: string; canAccessPortal: boolean } }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: () => request<void>('/api/auth/logout', { method: 'POST' }),

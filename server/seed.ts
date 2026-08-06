@@ -97,8 +97,10 @@ async function seedDomainSource(connection: SeedConnection, config: SeedConfig):
 export async function seedDatabase(connection: SeedConnection, config: SeedConfig): Promise<void> {
   if (config.isProduction && config.seedDemoData) throw new Error('SEED_DEMO_DATA=true is not allowed in production')
 
-  const passwordHash = await hashPassword(config.adminPassword)
-  await connection.execute("INSERT IGNORE INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail.toLowerCase(), passwordHash])
+  if (config.adminEmail && config.adminPassword) {
+    const passwordHash = await hashPassword(config.adminPassword)
+    await connection.execute("INSERT IGNORE INTO admins (email, password_hash, status) VALUES (?, ?, 'active')", [config.adminEmail.toLowerCase(), passwordHash])
+  }
   for (const plan of seedPlanRows()) await connection.execute('INSERT INTO plans (public_id, kind, name, description, monthly_price, yearly_price, record_limit) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), description=VALUES(description), monthly_price=VALUES(monthly_price), yearly_price=VALUES(yearly_price), record_limit=VALUES(record_limit)', [plan.publicId, plan.kind, plan.name, plan.description, plan.monthlyPrice, plan.yearlyPrice, plan.recordLimit])
   await seedDomainSource(connection, config)
   if (!config.seedDemoData) return

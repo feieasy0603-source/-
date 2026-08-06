@@ -22,6 +22,7 @@ import { csrfTokenRoute, requestIntegrity } from './security.js'
 import { publicSiteSettingsRoutes } from './routes/site-settings.js'
 import { adminSettingsRoutes } from './routes/admin-settings.js'
 import { auditPortalMutations } from './audit.js'
+import { setupRoutes } from './routes/setup.js'
 
 import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver } from './provider.js'
 
@@ -47,6 +48,7 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/payments/alipay/callback', express.urlencoded({ extended: false, limit: '1mb' }))
   app.get('/api/csrf', csrfTokenRoute(config.isProduction))
   app.use(requestIntegrity({ allowedOrigins: config.allowedOrigins, isProduction: config.isProduction }))
+  app.use('/api/setup', setupRoutes({ db: options.db, setupToken: config.setupToken }))
   const vault = new CredentialVault(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)
   const aliyunProviderFactory = options.aliyunProviderFactory ?? ((id: string, secret: string) => new AliyunDnsProvider(id, secret))
   const providerResolver = options.providerResolver

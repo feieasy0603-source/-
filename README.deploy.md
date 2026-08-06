@@ -82,14 +82,9 @@ ALLOWED_ORIGINS=https://dns.example.com,https://admin.example.net
 VITE_DEMO_MODE=false
 
 MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chengyu_dns
-SESSION_SECRET=replace-with-at-least-32-random-characters
-
-ADMIN_EMAIL=ops@example.com
-ADMIN_PASSWORD=replace-with-a-strong-initial-password
+APP_SECRET=replace-with-at-least-32-random-characters
 SEED_DEMO_DATA=false
-
-CREDENTIAL_ENCRYPTION_KEYS='{"v1":"replace-with-generated-base64-key"}'
-CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID=v1
+SETUP_TOKEN=
 
 ALIYUN_ACCOUNT_NAME=生产阿里云账号
 ALIYUN_ACCESS_KEY_ID=
@@ -100,11 +95,11 @@ ALIPAY_PRIVATE_KEY=
 ALIPAY_PUBLIC_KEY=
 ALIPAY_GATEWAY=https://openapi.alipay.com/gateway.do
 
-SMTP_HOST=smtp.example.com
+SMTP_HOST=
 SMTP_PORT=465
-SMTP_USER=dns@example.com
-SMTP_PASSWORD=replace-with-smtp-password
-SMTP_FROM=澄域 DNS <dns@example.com>
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_FROM=
 ```
 
 ### 变量说明
@@ -119,12 +114,12 @@ SMTP_FROM=澄域 DNS <dns@example.com>
 | `ALLOWED_ORIGINS` | 多入口时必填 | 逗号分隔的完整 Origin | 列出客户门户与管理端的协议、域名和非默认端口，不带路径和末尾 `/`。 |
 | `VITE_DEMO_MODE` | 必须为 `false` | `false` | 构建期变量；生产环境禁止构建演示数据模式。 |
 | `MYSQL_URL` | 必填 | `mysql://.../chengyu_dns` | MySQL 连接串，连接池上限当前为每进程 10。 |
-| `SESSION_SECRET` | 必填 | 随机值 | 生产环境至少 32 个字符；轮换会使现有会话全部失效。 |
-| `ADMIN_EMAIL` | 首次初始化必填 | `ops@example.com` | 必须是真实邮箱，示例/占位值会被拒绝。 |
-| `ADMIN_PASSWORD` | 首次初始化必填 | 强随机密码 | 生产初始管理员要求 12 至 1024 个字符；`db:seed` 不会覆盖已有密码。 |
+| `APP_SECRET` | 必填 | 32 字符以上随机值 | 自动派生会话签名与 AES-256-GCM 凭据密钥。必须备份且不可随意轮换，否则现有会话失效且已保存凭据无法解密。 |
 | `SEED_DEMO_DATA` | 必须为 `false` | `false` | 生产环境设置为 `true` 会拒绝迁移、初始化或启动。 |
-| `CREDENTIAL_ENCRYPTION_KEYS` | 必填 | `'{"v1":"base64..."}'` | JSON 对象；外层单引号便于 `.env`/systemd 正确保留 JSON 双引号，每个值必须是严格 Base64 编码的 32 字节 AES-256 密钥。 |
-| `CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID` | 必填 | `v1` | 必须指向上面已配置的密钥。 |
+| `SETUP_TOKEN` | 可选 | 空 | 空值时启动日志自动生成安装码；显式配置时至少 16 个字符，日志不会打印其值。安装码仅在管理员表为空时有效。 |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 旧版兼容 | 空 | 同时配置时 seed 创建管理员；新安装建议留空并使用 `/admin.html` 安装向导，密码至少 8 个字符。 |
+| `SESSION_SECRET` | 旧版兼容 | 空 | 已有部署保留原值并优先于 `APP_SECRET` 的会话派生值。 |
+| `CREDENTIAL_ENCRYPTION_KEYS` / `CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID` | 旧版兼容 | 空 | 已有部署必须保留原密钥环；显式配置后优先于 `APP_SECRET` 派生的凭据密钥。 |
 | `ALIYUN_ACCOUNT_NAME` | 可选 | `生产阿里云账号` | 首次初始化时显示的账号名称。 |
 | `ALIYUN_ACCESS_KEY_ID` | 可选，需成对 | 空 | 与 Secret 同时配置时，`db:seed` 将其加密写入数据库。 |
 | `ALIYUN_ACCESS_KEY_SECRET` | 可选，需成对 | 空 | 初始化后可从环境移除，但凭据加密密钥必须保留。 |
@@ -132,22 +127,19 @@ SMTP_FROM=澄域 DNS <dns@example.com>
 | `ALIPAY_PRIVATE_KEY` | 启用支付宝时必填 | 空 | 应用 RSA2 PKCS#8 私钥，可用包含 `\n` 的单行形式。 |
 | `ALIPAY_PUBLIC_KEY` | 启用支付宝时必填 | 空 | 支付宝公钥，不是应用公钥。 |
 | `ALIPAY_GATEWAY` | 可选 | 正式网关 | 沙箱测试时才替换为沙箱网关。 |
-| `SMTP_HOST` | 必填 | `smtp.example.com` | 生产启动强制要求，后台管理配置可在运行后覆盖。 |
-| `SMTP_PORT` | 必填 | `465` | `465` 自动使用 TLS；其他端口是否加密可在管理端邮件设置中配置。 |
+| `SMTP_HOST` | 可选 | 空 | 可在首次登录后的“通知与安全”中配置。未配置时邮件任务保留但不会发送。 |
+| `SMTP_PORT` | 可选 | `465` | `465` 自动使用 TLS；其他端口是否加密可在管理端邮件设置中配置。 |
 | `SMTP_USER` | 按服务商要求 | 发信账号 | SMTP 登录用户名。 |
 | `SMTP_PASSWORD` | 按服务商要求 | 授权码 | 优先使用专用授权码，不使用邮箱登录密码。 |
-| `SMTP_FROM` | 必填 | `澄域 DNS <dns@example.com>` | 地址域名应与 SPF/DKIM 对齐。 |
+| `SMTP_FROM` | 启用邮件时必填 | `澄域 DNS <dns@example.com>` | 地址域名应与 SPF/DKIM 对齐。 |
 
-生产环境还会拒绝 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等管理员占位值。
+若使用旧版环境变量导入管理员，生产环境会拒绝 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等占位值。
 
 ### 生成密钥
 
 ```bash
-# 会话密钥
+# APP_SECRET（复制输出到 .env）
 openssl rand -hex 32
-
-# AES-256-GCM 凭据加密密钥
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
 不要把 `.env`、密钥、AccessKey、SMTP 授权码或数据库备份提交到 Git。
@@ -170,11 +162,12 @@ npm start
 顺序说明：
 
 1. `db:migrate` 使用 MySQL 命名锁串行执行迁移，可安全应对多个发布实例同时启动迁移。
-2. `db:seed` 初始化缺失的管理员、默认套餐和已配置的域名源；不会覆盖现有管理员密码。
+2. `db:seed` 初始化默认套餐和已配置的域名源；仅在显式提供旧版 `ADMIN_EMAIL` 与 `ADMIN_PASSWORD` 时创建管理员。
 3. 生产 seed 不写入示例客户、订单、订阅、域名或 DNS 记录。
 4. `build` 同时生成 `dist/`、`dist-server/`，并把 SQL 迁移复制到服务端构建目录。
 5. `npm start` 会在启动服务前再次幂等检查迁移，避免上传新代码后漏跑数据库升级。
-6. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
+6. 管理员表为空时，启动日志显示临时安装码；打开 `/admin.html` 输入安装码、邮箱和密码创建唯一的首个管理员。
+7. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
 
 不需要在生产机器执行测试时，可以在 CI 中完成 `typecheck`、测试和构建，但发布包必须使用同一次提交生成的前端、服务端和迁移文件。
 
@@ -197,12 +190,14 @@ artifacts/chengyu-dns-deploy-0.1.0.zip
 
 ```bash
 cp .env.example .env
-# 编辑 .env，替换全部生产占位值
+# 编辑 .env，至少替换 MYSQL_URL、PUBLIC_BASE_URL、APP_SECRET
 chmod 600 .env
 npm ci --omit=dev
 npm run deploy:init   # 仅首次部署或全新数据库执行
 npm start
 ```
+
+启动后查看日志中的 `One-time setup code`，访问 `https://你的域名/admin.html` 完成管理员创建。若平台不便查看启动日志，可预先在 `.env` 设置至少 16 字符的 `SETUP_TOKEN`；服务只提示使用已配置安装码，不会打印其内容。创建成功后安装接口立即关闭，后续重启也不会再次进入安装向导。
 
 后续覆盖上传无需再次 seed，只需保留服务器原有 `.env`，然后执行：
 
@@ -324,7 +319,7 @@ journalctl -u chengyu-dns -f
 }
 ```
 
-首次 seed 可通过环境导入 AccessKey；也可以上线后从管理端配置。数据库只保存 AES-256-GCM 密文。导入完成后可移除环境中的 `ALIYUN_ACCESS_KEY_ID` 和 `ALIYUN_ACCESS_KEY_SECRET`，但不可移除仍被密文引用的 `CREDENTIAL_ENCRYPTION_KEYS`。
+首次 seed 可通过环境导入 AccessKey；也可以上线后从管理端配置。数据库只保存 AES-256-GCM 密文。导入完成后可移除环境中的 `ALIYUN_ACCESS_KEY_ID` 和 `ALIYUN_ACCESS_KEY_SECRET`，但必须保留用于派生密钥的 `APP_SECRET`；旧部署还必须保留仍被密文引用的 `CREDENTIAL_ENCRYPTION_KEYS`。
 
 ### 支付宝
 
@@ -337,7 +332,7 @@ journalctl -u chengyu-dns -f
 
 ### SMTP 与邮件送达
 
-生产启动必须先在环境中提供 `SMTP_HOST` 和 `SMTP_FROM`。上线后可在管理端的邮件配置页保存 SMTP 密码、发送测试邮件并维护通知模板；数据库中的 SMTP 密码使用同一组凭据加密密钥。
+SMTP 不再阻塞首次启动。创建管理员并登录后，可在管理端邮件配置页填写服务器、保存 SMTP 密码、发送测试邮件并维护通知模板；数据库中的 SMTP 密码使用应用凭据密钥加密。SMTP 完整配置前，注册验证码和重置密码邮件不会发出，因此正式开放门户注册前必须先完成邮件测试。
 
 为降低进入垃圾邮件的概率：
 
@@ -424,7 +419,7 @@ mysqldump \
 - 所有仍被数据库密文引用的凭据加密密钥。
 - 当前应用版本号、Nginx 与 systemd 配置。
 
-仅有数据库备份而没有对应的 `CREDENTIAL_ENCRYPTION_KEYS`，阿里云和 SMTP 密文将无法恢复。备份应加密、异地保存并定期演练恢复。
+仅有数据库备份而没有对应的 `APP_SECRET`（或旧部署的 `CREDENTIAL_ENCRYPTION_KEYS`），阿里云和 SMTP 密文将无法恢复。备份应加密、异地保存并定期演练恢复。
 
 ### 回滚
 
@@ -433,7 +428,9 @@ mysqldump \
 - 不兼容迁移或数据损坏：停止应用，恢复迁移前数据库备份，再切回对应代码版本。
 - 不要手工删除 `schema_migrations` 记录来伪造回滚。
 
-## 12. 凭据加密密钥轮换
+## 12. 旧版凭据密钥轮换
+
+以下流程适用于仍显式配置 `CREDENTIAL_ENCRYPTION_KEYS` 的升级部署。仅使用 `APP_SECRET` 的新部署不要直接更换该值；它同时影响会话与数据库密文，需先设计带旧密钥兼容的迁移方案。
 
 1. 生成新 32 字节 Base64 密钥，例如 `v2`。
 2. 在 `CREDENTIAL_ENCRYPTION_KEYS` 中同时保留旧、新密钥：`{"v1":"旧密钥","v2":"新密钥"}`。
@@ -453,7 +450,7 @@ WHERE password_key_id = 'v1';
 
 6. 两项均为 `0` 且备份已更新后，才可从配置中移除 `v1`。
 
-提前删除旧密钥会使对应凭据立即不可解密。轮换 `SESSION_SECRET` 与上述流程无关，它会强制所有会话重新登录。
+提前删除旧密钥会使对应凭据立即不可解密。旧部署轮换 `SESSION_SECRET` 与上述流程无关，它会强制所有会话重新登录。
 
 ## 13. 常见故障
 
@@ -507,7 +504,7 @@ ORDER BY updated_at;
 
 ## 14. 安全维护
 
-- 修改 `.env` 中的 `ADMIN_PASSWORD` 不会覆盖已有管理员密码；不要通过删除 `admins` 记录重置密码。
+- 管理员创建后应通过管理端“通知与安全”修改密码；修改或新增 `.env` 中的 `ADMIN_PASSWORD` 不会覆盖现有账号，也不要通过删除 `admins` 记录重置密码。
 - 强制退出所有会话可执行：`UPDATE sessions SET revoked_at=UTC_TIMESTAMP(6) WHERE revoked_at IS NULL;`，门户会话需同时按受控流程处理。
 - 管理端应限制为公司 VPN、固定 IP 或零信任网关访问。
 - 数据库仅开放给应用内网地址，操作系统、防火墙和云安全组同时限制端口。
