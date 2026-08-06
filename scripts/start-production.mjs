@@ -2,11 +2,14 @@ import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { resolve } from 'node:path'
 
+process.env.NODE_ENV ??= 'production'
+
 const requiredFiles = [
   resolve('dist/index.html'),
   resolve('dist-server/server/server.js'),
   resolve('dist-server/server/migrate.js'),
-  resolve('dist-server/server/migrations/025_customer_audit_and_namespace_coexistence.sql'),
+  resolve('dist-server/server/seed.js'),
+  resolve('dist-server/server/migrations/026_database_runtime_secret.sql'),
 ]
 
 try {
@@ -17,4 +20,6 @@ try {
 }
 
 await import('../dist-server/server/migrate.js')
+const { seedConfiguredDatabase } = await import('../dist-server/server/seed.js')
+await seedConfiguredDatabase()
 await import('../dist-server/server/server.js')

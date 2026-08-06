@@ -45,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if ((Object.keys(credentialEncryptionKeys).length || credentialEncryptionActiveKeyId) && !Object.hasOwn(credentialEncryptionKeys, credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
   const publicBaseUrl = env.PUBLIC_BASE_URL ?? `http://127.0.0.1:${Number(env.PORT ?? 4173)}`
   const allowedOrigins = (env.ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim().replace(/\/$/, '')).filter(Boolean)
+  const legacyAdmin = normalizeLegacyAdmin(env.ADMIN_EMAIL, env.ADMIN_PASSWORD)
   try { allowedOrigins.push(new URL(publicBaseUrl).origin) } catch { /* Startup validation reports malformed public URLs at their consumer. */ }
   if (env.NODE_ENV !== 'production') {
     allowedOrigins.push('http://127.0.0.1:5173', 'http://localhost:5173')
@@ -56,8 +57,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     mysqlUrl,
     appSecret,
     sessionSecret,
-    adminEmail: env.ADMIN_EMAIL?.trim() ?? '',
-    adminPassword: env.ADMIN_PASSWORD ?? '',
+    adminEmail: legacyAdmin.email,
+    adminPassword: legacyAdmin.password,
     credentialEncryptionKeys,
     credentialEncryptionActiveKeyId,
     aliyunAccessKeyId: env.ALIYUN_ACCESS_KEY_ID || undefined,
@@ -74,6 +75,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     smtpHost: env.SMTP_HOST ?? '', smtpPort: Number(env.SMTP_PORT ?? 465), smtpUser: env.SMTP_USER ?? '', smtpPassword: env.SMTP_PASSWORD ?? '', smtpFrom: env.SMTP_FROM ?? '',
     setupToken: env.SETUP_TOKEN?.trim() || undefined,
   }
+}
+
+function normalizeLegacyAdmin(emailValue: string | undefined, passwordValue: string | undefined): { email: string; password: string } {
+  const email = emailValue?.trim() ?? ''
+  const password = passwordValue ?? ''
+  const normalized = password.trim().toLowerCase()
+  const placeholder = email === 'admin@example.com' || email.startsWith('replace-with-') || normalized === 'change-me-on-first-login' || normalized.startsWith('replace-with-')
+  return !email || !password || placeholder ? { email: '', password: '' } : { email, password }
 }
 
 function deriveSecret(secret: string, purpose: string, length: number): Buffer {
@@ -93,12 +102,26 @@ function parseCredentialEncryptionKeys(value: string | undefined): Record<string
 
 export function assertDatabaseConfig(config: ServerConfig): void {
   if (!config.mysqlUrl) throw new Error('MYSQL_URL is required')
-  if (config.isProduction && config.appSecret && config.appSecret.length < 32) throw new Error('APP_SECRET must be at least 32 characters in production')
-  if (config.isProduction && config.sessionSecret.length < 32) throw new Error('APP_SECRET or SESSION_SECRET must provide at least 32 characters in production')
-  if (config.isProduction && !Object.hasOwn(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
   if (config.adminEmail || config.adminPassword) assertAdminConfig(config)
   if (config.setupToken && config.setupToken.length < 16) throw new Error('SETUP_TOKEN must be at least 16 characters')
   if (config.isProduction && config.seedDemoData) throw new Error('SEED_DEMO_DATA=true is not allowed in production')
+}
+
+export function applyAppSecret(config: ServerConfig, appSecret: string): ServerConfig {
+  const hasCredentialKey = Object.hasOwn(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)
+  return {
+    ...config,
+    appSecret,
+    sessionSecret: config.sessionSecret || deriveSecret(appSecret, 'session-signing', 48).toString('base64url'),
+    credentialEncryptionKeys: hasCredentialKey ? config.credentialEncryptionKeys : { app: deriveSecret(appSecret, 'credential-encryption', 32).toString('base64') },
+    credentialEncryptionActiveKeyId: hasCredentialKey ? config.credentialEncryptionActiveKeyId : 'app',
+  }
+}
+
+export function assertRuntimeConfig(config: ServerConfig): void {
+  if (config.isProduction && config.appSecret && config.appSecret.length < 32) throw new Error('APP_SECRET must be at least 32 characters in production')
+  if (config.isProduction && config.sessionSecret.length < 32) throw new Error('APP_SECRET or SESSION_SECRET must provide at least 32 characters in production')
+  if (config.isProduction && !Object.hasOwn(config.credentialEncryptionKeys, config.credentialEncryptionActiveKeyId)) throw new Error('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
 }
 
 function assertAdminConfig(config: Pick<ServerConfig, 'adminEmail' | 'adminPassword'>): void {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertDatabaseConfig, loadConfig } from './config.js'
+import { assertDatabaseConfig, assertRuntimeConfig, loadConfig } from './config.js'
 
 const validKey = Buffer.alloc(32, 1).toString('base64')
 const appSecret = 'an-application-secret-that-is-at-least-32-characters'
@@ -61,7 +61,7 @@ describe('credential encryption configuration', () => {
   })
 
   it('requires a configured active key in production startup validation', () => {
-    expect(() => assertDatabaseConfig(loadConfig(productionEnv))).toThrow('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
+    expect(() => assertRuntimeConfig(loadConfig(productionEnv))).toThrow('CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID must reference a configured key')
   })
 
   it('derives stable, purpose-separated runtime keys from APP_SECRET', () => {
@@ -93,7 +93,15 @@ describe('credential encryption configuration', () => {
   })
 
   it('starts production with APP_SECRET and no preconfigured administrator', () => {
-    expect(() => assertDatabaseConfig(loadConfig({ NODE_ENV: 'production', MYSQL_URL: productionEnv.MYSQL_URL, APP_SECRET: appSecret, PUBLIC_BASE_URL: 'https://dns.example.test' }))).not.toThrow()
+    const config = loadConfig({ NODE_ENV: 'production', MYSQL_URL: productionEnv.MYSQL_URL, APP_SECRET: appSecret, PUBLIC_BASE_URL: 'https://dns.example.test' })
+    expect(() => assertDatabaseConfig(config)).not.toThrow()
+    expect(() => assertRuntimeConfig(config)).not.toThrow()
+  })
+
+  it('allows migration and first startup to begin with only MYSQL_URL', () => {
+    const config = loadConfig({ NODE_ENV: 'production', MYSQL_URL: productionEnv.MYSQL_URL })
+    expect(() => assertDatabaseConfig(config)).not.toThrow()
+    expect(() => assertRuntimeConfig(config)).toThrow('APP_SECRET or SESSION_SECRET')
   })
 
   it('derives the public origin and merges explicitly allowed administration origins', () => {
@@ -118,11 +126,17 @@ describe('credential encryption configuration', () => {
     expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: undefined, ADMIN_PASSWORD: undefined }))).not.toThrow()
   })
 
+  it('treats a pair of legacy placeholders as an unconfigured browser setup', () => {
+    const config = loadConfig({ ...validProductionEnv, ADMIN_EMAIL: 'replace-with-admin-email', ADMIN_PASSWORD: 'replace-with-a-strong-initial-password' })
+    expect(config).toMatchObject({ adminEmail: '', adminPassword: '' })
+    expect(() => assertDatabaseConfig(config)).not.toThrow()
+  })
+
   it.each([
     ['default', 'admin@example.com'],
     ['sample placeholder', 'replace-with-admin-email'],
-  ])('rejects a %s legacy administrator email', (_label, adminEmail) => {
-    expect(() => assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: adminEmail }))).toThrow('ADMIN_EMAIL')
+  ])('ignores a %s legacy administrator email and uses browser setup', (_label, adminEmail) => {
+    expect(loadConfig({ ...validProductionEnv, ADMIN_EMAIL: adminEmail })).toMatchObject({ adminEmail: '', adminPassword: '' })
   })
 
   it('rejects an invalid production administrator email', () => {
@@ -133,14 +147,8 @@ describe('credential encryption configuration', () => {
     ['missing', undefined],
     ['default', 'change-me-on-first-login'],
     ['sample placeholder', 'replace-with-a-strong-initial-password'],
-  ])('rejects a %s production administrator password without revealing it', (_label, adminPassword) => {
-    try {
-      assertDatabaseConfig(loadConfig({ ...validProductionEnv, ADMIN_PASSWORD: adminPassword }))
-      throw new Error('expected production administrator password validation to fail')
-    } catch (error) {
-      expect(String(error)).toContain('ADMIN_PASSWORD')
-      if (adminPassword) expect(String(error)).not.toContain(adminPassword)
-    }
+  ])('ignores a %s legacy administrator password and uses browser setup', (_label, adminPassword) => {
+    expect(loadConfig({ ...validProductionEnv, ADMIN_PASSWORD: adminPassword })).toMatchObject({ adminEmail: '', adminPassword: '' })
   })
 
   it('rejects a short production administrator password', () => {

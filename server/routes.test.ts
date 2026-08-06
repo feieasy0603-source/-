@@ -41,7 +41,7 @@ describe('API boundary', () => {
     expect(missing.body).toEqual({ ok: false, reason: 'database_unavailable' })
     expect(outdated.body).toEqual({ ok: false, reason: 'database_migration_required' })
     expect(unavailable.body).toEqual({ ok: false, reason: 'database_unavailable' })
-    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['025_customer_audit_and_namespace_coexistence.sql'])
+    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['026_database_runtime_secret.sql'])
   })
 
   it('serves public site branding without requiring a session', async () => {

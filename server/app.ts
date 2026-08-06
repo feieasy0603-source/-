@@ -26,7 +26,7 @@ import { setupRoutes } from './routes/setup.js'
 
 import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver } from './provider.js'
 
-const requiredSchemaMigration = '025_customer_audit_and_namespace_coexistence.sql'
+const requiredSchemaMigration = '026_database_runtime_secret.sql'
 
 export interface AppOptions {
   db: Pool | null

@@ -3,18 +3,21 @@ import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
 import express from 'express'
 import { createApp } from './app.js'
-import { assertDatabaseConfig, loadConfig } from './config.js'
+import { assertDatabaseConfig, assertRuntimeConfig, loadConfig } from './config.js'
 import { createDbPool } from './db.js'
 import { ManagedSmtpNotificationSender } from './notifications/mailer.js'
 import { CredentialVault } from './credential-vault.js'
 import { runDnsReconciliationJobs, runDomainRemovalJobs, runMaintenanceJobs, runNotificationJobs } from './jobs.js'
 import type { DnsProviderResolver } from './provider.js'
+import { resolveRuntimeConfig } from './runtime-config.js'
 
 const loadedConfig = loadConfig()
-const generatedSetupToken = loadedConfig.setupToken ? undefined : randomBytes(24).toString('base64url')
-const config = { ...loadedConfig, setupToken: loadedConfig.setupToken ?? generatedSetupToken }
-assertDatabaseConfig(config)
-const db = createDbPool(config.mysqlUrl)
+assertDatabaseConfig(loadedConfig)
+const db = createDbPool(loadedConfig.mysqlUrl)
+const runtimeConfig = await resolveRuntimeConfig(db, loadedConfig)
+assertRuntimeConfig(runtimeConfig)
+const generatedSetupToken = runtimeConfig.setupToken ? undefined : randomBytes(24).toString('base64url')
+const config = { ...runtimeConfig, setupToken: runtimeConfig.setupToken ?? generatedSetupToken }
 const app = createApp({ db, config })
 const providers = app.locals.providerResolver as DnsProviderResolver
 const staticDir = resolve('dist')

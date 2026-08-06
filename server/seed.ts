@@ -135,7 +135,7 @@ export async function seedDatabase(connection: SeedConnection, config: SeedConfi
   await connection.execute("INSERT INTO activities (type, title, detail) SELECT 'sync', '阿里云域名池已初始化', '种子数据已写入' WHERE NOT EXISTS (SELECT 1 FROM activities WHERE title='阿里云域名池已初始化')")
 }
 
-async function main() {
+export async function seedConfiguredDatabase() {
   const config = loadConfig()
   assertDatabaseConfig(config)
   const pool = createDbPool(config.mysqlUrl)
@@ -145,4 +145,4 @@ async function main() {
   finally { connection.release(); await pool.end() }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await seedConfiguredDatabase()

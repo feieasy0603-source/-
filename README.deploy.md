@@ -73,56 +73,31 @@ chmod 600 .env
 生产参考配置：
 
 ```env
-NODE_ENV=production
-HOST=127.0.0.1
-PORT=4173
-TRUST_PROXY=loopback
-PUBLIC_BASE_URL=https://dns.example.com
-ALLOWED_ORIGINS=https://dns.example.com,https://admin.example.net
-VITE_DEMO_MODE=false
-
 MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chengyu_dns
-APP_SECRET=replace-with-at-least-32-random-characters
-SEED_DEMO_DATA=false
-SETUP_TOKEN=
-
-ALIYUN_ACCOUNT_NAME=生产阿里云账号
-ALIYUN_ACCESS_KEY_ID=
-ALIYUN_ACCESS_KEY_SECRET=
-
-ALIPAY_APP_ID=
-ALIPAY_PRIVATE_KEY=
-ALIPAY_PUBLIC_KEY=
-ALIPAY_GATEWAY=https://openapi.alipay.com/gateway.do
-
-SMTP_HOST=
-SMTP_PORT=465
-SMTP_USER=
-SMTP_PASSWORD=
-SMTP_FROM=
 ```
+
+这就是完整的首次安装配置。`npm start` 会自动使用生产模式、监听 `0.0.0.0:4173`、执行迁移和基础 seed，并在 MySQL 的 `app_runtime_secrets` 表中原子生成应用密钥。多实例竞争启动时只有一个密钥会落库，其他实例读取并复用同一值。
 
 ### 变量说明
 
 | 变量 | 生产要求 | 默认值/示例 | 说明 |
 | --- | --- | --- | --- |
-| `NODE_ENV` | 必填 | `production` | 控制 Secure Cookie、CSRF 和生产配置校验。 |
-| `HOST` | 建议显式设置 | 生产默认 `0.0.0.0` | 容器/云平台使用 `0.0.0.0`；Nginx 与应用同机时设置 `127.0.0.1`。 |
-| `PORT` | 建议显式设置 | `4173` | Node.js 监听端口。 |
-| `TRUST_PROXY` | 必填 | `loopback` | 仅一层本机代理时使用；代理在其他网段时按 Express 可信代理规则精确配置，禁止无条件使用 `true`。 |
-| `PUBLIC_BASE_URL` | 公网部署必填 | `https://dns.example.com` | 门户公开地址，也是支付宝回调和返回地址的基址；其 Origin 会自动加入可信来源。 |
-| `ALLOWED_ORIGINS` | 多入口时必填 | 逗号分隔的完整 Origin | 列出客户门户与管理端的协议、域名和非默认端口，不带路径和末尾 `/`。 |
-| `VITE_DEMO_MODE` | 必须为 `false` | `false` | 构建期变量；生产环境禁止构建演示数据模式。 |
+| `NODE_ENV` | 可选 | `npm start` 自动设为 `production` | 控制 Secure Cookie、CSRF 和生产配置校验。 |
+| `HOST` | 可选 | `0.0.0.0` | 同机 Nginx 如需限制直连可设置 `127.0.0.1`。 |
+| `PORT` | 可选 | `4173` | Node.js 监听端口。 |
+| `TRUST_PROXY` | 可选 | `loopback` | 非本机代理时按 Express 可信代理规则精确配置，禁止无条件使用 `true`。 |
+| `PUBLIC_BASE_URL` | 启用支付宝时建议配置 | 本机地址 | 支付宝回调和返回地址的基址；普通同源门户无需配置。 |
+| `ALLOWED_ORIGINS` | 多入口时可选 | 空 | 仅在页面与 API 使用不同 Origin 时配置。 |
+| `VITE_DEMO_MODE` | 源码构建时可选 | `false` | 构建期变量；官方部署包已经关闭演示模式。 |
 | `MYSQL_URL` | 必填 | `mysql://.../chengyu_dns` | MySQL 连接串，连接池上限当前为每进程 10。 |
-| `APP_SECRET` | 必填 | 32 字符以上随机值 | 自动派生会话签名与 AES-256-GCM 凭据密钥。必须备份且不可随意轮换，否则现有会话失效且已保存凭据无法解密。 |
-| `SEED_DEMO_DATA` | 必须为 `false` | `false` | 生产环境设置为 `true` 会拒绝迁移、初始化或启动。 |
+| `APP_SECRET` | 高级可选 | MySQL 自动生成 | 外部密钥管理场景可显式提供 32 字符以上随机值；新安装无需配置。 |
+| `SEED_DEMO_DATA` | 可选 | `false` | 生产环境设置为 `true` 会拒绝启动。 |
 | `SETUP_TOKEN` | 可选 | 空 | 空值时启动日志自动生成安装码；显式配置时至少 16 个字符，日志不会打印其值。安装码仅在管理员表为空时有效。 |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 旧版兼容 | 空 | 同时配置时 seed 创建管理员；新安装建议留空并使用 `/admin.html` 安装向导，密码至少 8 个字符。 |
 | `SESSION_SECRET` | 旧版兼容 | 空 | 已有部署保留原值并优先于 `APP_SECRET` 的会话派生值。 |
 | `CREDENTIAL_ENCRYPTION_KEYS` / `CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID` | 旧版兼容 | 空 | 已有部署必须保留原密钥环；显式配置后优先于 `APP_SECRET` 派生的凭据密钥。 |
-| `ALIYUN_ACCOUNT_NAME` | 可选 | `生产阿里云账号` | 首次初始化时显示的账号名称。 |
-| `ALIYUN_ACCESS_KEY_ID` | 可选，需成对 | 空 | 与 Secret 同时配置时，`db:seed` 将其加密写入数据库。 |
-| `ALIYUN_ACCESS_KEY_SECRET` | 可选，需成对 | 空 | 初始化后可从环境移除，但凭据加密密钥必须保留。 |
+| `ALIYUN_ACCOUNT_NAME` | 旧版 seed 可选 | `生产阿里云账号` | 新安装直接在管理端配置。 |
+| `ALIYUN_ACCESS_KEY_ID` / `ALIYUN_ACCESS_KEY_SECRET` | 旧版 seed 可选 | 空 | 新安装直接在管理端配置，避免在环境中保留 AccessKey。 |
 | `ALIPAY_APP_ID` | 启用支付宝时必填 | 空 | 支付宝开放平台应用 ID。 |
 | `ALIPAY_PRIVATE_KEY` | 启用支付宝时必填 | 空 | 应用 RSA2 PKCS#8 私钥，可用包含 `\n` 的单行形式。 |
 | `ALIPAY_PUBLIC_KEY` | 启用支付宝时必填 | 空 | 支付宝公钥，不是应用公钥。 |
@@ -133,16 +108,9 @@ SMTP_FROM=
 | `SMTP_PASSWORD` | 按服务商要求 | 授权码 | 优先使用专用授权码，不使用邮箱登录密码。 |
 | `SMTP_FROM` | 启用邮件时必填 | `澄域 DNS <dns@example.com>` | 地址域名应与 SPF/DKIM 对齐。 |
 
-若使用旧版环境变量导入管理员，生产环境会拒绝 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等占位值。
+旧 `.env` 中的 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等占位值会被自动忽略，并转入浏览器安装向导；只有邮箱与密码都是真实值时才走旧版 seed 导入。
 
-### 生成密钥
-
-```bash
-# APP_SECRET（复制输出到 .env）
-openssl rand -hex 32
-```
-
-不要把 `.env`、密钥、AccessKey、SMTP 授权码或数据库备份提交到 Git。
+默认无需手工生成密钥。数据库备份必须包含 `app_runtime_secrets`，否则恢复后的阿里云和 SMTP 密文无法解密。不要把 `.env`、AccessKey、SMTP 授权码或数据库备份提交到 Git。
 
 ## 5. 首次上线
 
@@ -154,20 +122,16 @@ npm ci --include=dev
 npm run typecheck
 npm test -- --run
 npm run build
-npm run db:migrate
-npm run db:seed
 npm start
 ```
 
 顺序说明：
 
-1. `db:migrate` 使用 MySQL 命名锁串行执行迁移，可安全应对多个发布实例同时启动迁移。
-2. `db:seed` 初始化默认套餐和已配置的域名源；仅在显式提供旧版 `ADMIN_EMAIL` 与 `ADMIN_PASSWORD` 时创建管理员。
-3. 生产 seed 不写入示例客户、订单、订阅、域名或 DNS 记录。
-4. `build` 同时生成 `dist/`、`dist-server/`，并把 SQL 迁移复制到服务端构建目录。
-5. `npm start` 会在启动服务前再次幂等检查迁移，避免上传新代码后漏跑数据库升级。
-6. 管理员表为空时，启动日志显示临时安装码；打开 `/admin.html` 输入安装码、邮箱和密码创建唯一的首个管理员。
-7. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
+1. `build` 同时生成 `dist/`、`dist-server/`，并把 SQL 迁移复制到服务端构建目录。
+2. `npm start` 自动设置生产模式，以 MySQL 命名锁执行幂等迁移，然后初始化默认套餐和域名源。
+3. 首次启动原子生成数据库应用密钥；生产 seed 不写入示例客户、订单、订阅、域名或 DNS 记录。
+4. 管理员表为空时，启动日志显示临时安装码；打开 `/admin.html` 输入安装码、邮箱和密码创建唯一的首个管理员。
+5. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
 
 不需要在生产机器执行测试时，可以在 CI 中完成 `typecheck`、测试和构建，但发布包必须使用同一次提交生成的前端、服务端和迁移文件。
 
@@ -190,10 +154,9 @@ artifacts/chengyu-dns-deploy-0.1.0.zip
 
 ```bash
 cp .env.example .env
-# 编辑 .env，至少替换 MYSQL_URL、PUBLIC_BASE_URL、APP_SECRET
+# 编辑 .env，只填写 MYSQL_URL
 chmod 600 .env
 npm ci --omit=dev
-npm run deploy:init   # 仅首次部署或全新数据库执行
 npm start
 ```
 
@@ -206,7 +169,7 @@ npm ci --omit=dev
 npm start
 ```
 
-`npm start` 会自动执行幂等迁移，再启动 API、前端静态资源和后台 worker。容器/云平台设置 `HOST=0.0.0.0`；同机 Nginx 设置 `HOST=127.0.0.1`。上传平台若提供独立配置栏，应把 `.env` 内容录入平台密钥变量，不要把真实 `.env` 塞进压缩包。
+`npm start` 会自动执行幂等迁移和基础 seed，再启动 API、前端静态资源和后台 worker。容器/云平台默认监听 `0.0.0.0:4173`；同机 Nginx 如需禁止外部直连可额外设置 `HOST=127.0.0.1`。上传平台若提供独立配置栏，只需录入 `MYSQL_URL`，不要把真实 `.env` 塞进压缩包。
 
 ## 6. Nginx HTTPS 反向代理
 
@@ -319,7 +282,7 @@ journalctl -u chengyu-dns -f
 }
 ```
 
-首次 seed 可通过环境导入 AccessKey；也可以上线后从管理端配置。数据库只保存 AES-256-GCM 密文。导入完成后可移除环境中的 `ALIYUN_ACCESS_KEY_ID` 和 `ALIYUN_ACCESS_KEY_SECRET`，但必须保留用于派生密钥的 `APP_SECRET`；旧部署还必须保留仍被密文引用的 `CREDENTIAL_ENCRYPTION_KEYS`。
+新安装应在管理端添加 AccessKey，数据库只保存 AES-256-GCM 密文，密钥由 `app_runtime_secrets` 持久化管理。旧部署若仍使用环境导入，可在导入后移除 `ALIYUN_ACCESS_KEY_ID` 和 `ALIYUN_ACCESS_KEY_SECRET`，但必须保留仍被密文引用的旧版环境密钥。
 
 ### 支付宝
 
@@ -369,7 +332,7 @@ curl --fail https://dns.example.com/api/ready
 ```
 
 - `/api/health` 只表示 Node.js 进程存活。
-- `/api/ready` 会查询 MySQL，并确认迁移 `025_customer_audit_and_namespace_coexistence.sql` 已登记；数据库不可用或迁移未完成时返回 `503`。
+- `/api/ready` 会查询 MySQL，并确认迁移 `026_database_runtime_secret.sql` 已登记；数据库不可用或迁移未完成时返回 `503`。
 - 负载均衡器和发布系统必须使用 `/api/ready`，不能使用 `/api/health` 接流量。
 
 上线前逐项确认：
@@ -415,11 +378,11 @@ mysqldump \
 至少备份：
 
 - MySQL 全库，包括 `schema_migrations`、通知、DNS 操作和删除 outbox。
-- `.env` 或其密钥管理系统版本。
-- 所有仍被数据库密文引用的凭据加密密钥。
+- MySQL 中的 `app_runtime_secrets` 表；它已包含在全库备份中。
+- 旧部署显式配置的 `.env` 密钥（如仍在使用）。
 - 当前应用版本号、Nginx 与 systemd 配置。
 
-仅有数据库备份而没有对应的 `APP_SECRET`（或旧部署的 `CREDENTIAL_ENCRYPTION_KEYS`），阿里云和 SMTP 密文将无法恢复。备份应加密、异地保存并定期演练恢复。
+新安装只需完整数据库备份即可恢复密钥和密文；若显式使用外部 `APP_SECRET` 或旧版 `CREDENTIAL_ENCRYPTION_KEYS`，还必须单独备份这些环境密钥。备份应加密、异地保存并定期演练恢复。
 
 ### 回滚
 
@@ -430,7 +393,7 @@ mysqldump \
 
 ## 12. 旧版凭据密钥轮换
 
-以下流程适用于仍显式配置 `CREDENTIAL_ENCRYPTION_KEYS` 的升级部署。仅使用 `APP_SECRET` 的新部署不要直接更换该值；它同时影响会话与数据库密文，需先设计带旧密钥兼容的迁移方案。
+以下流程仅适用于仍显式配置 `CREDENTIAL_ENCRYPTION_KEYS` 的升级部署。数据库自动管理密钥的新安装无需执行环境密钥轮换；应改为加强 MySQL 访问控制和备份加密。
 
 1. 生成新 32 字节 Base64 密钥，例如 `v2`。
 2. 在 `CREDENTIAL_ENCRYPTION_KEYS` 中同时保留旧、新密钥：`{"v1":"旧密钥","v2":"新密钥"}`。
