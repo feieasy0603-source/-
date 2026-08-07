@@ -4,6 +4,7 @@ import { api, ApiError } from '../api/client'
 import { AppShell, type NavItem } from '../components/AppShell'
 import { LoginScreen } from '../components/LoginScreen'
 import { AdminSetupScreen } from '../components/AdminSetupScreen'
+import { DatabaseSetupScreen, type DatabaseSetupInput } from '../components/DatabaseSetupScreen'
 import { Button, Toast } from '../components/Ui'
 import { createDemoState } from '../data/seed'
 import type { AdminOrderInput, AliyunAccount, AliyunZoneChoice, AuditLog, Customer, DnsOperationSummary, DnsRecord, DomainAsset, DomainRemovalDnsAction, ImportDomainsResult, Plan, PlatformState, RootGrant, SiteSettings } from '../domain/types'
@@ -52,7 +53,7 @@ export function removeDomainFromState(state: PlatformState, domainId: string): P
 
 export function AdminApp({ initialState }: { initialState?: PlatformState }) {
   const [state, setState] = useState(() => initialState ?? createDemoState())
-  const [authStatus, setAuthStatus] = useState<'checking' | 'setup' | 'demo' | 'unauthenticated' | 'authenticated'>(initialState ? 'demo' : 'checking')
+  const [authStatus, setAuthStatus] = useState<'checking' | 'database-setup' | 'setup' | 'demo' | 'unauthenticated' | 'authenticated'>(initialState ? 'demo' : 'checking')
   const [loginError, setLoginError] = useState(''); const [page, setPage] = useState('dashboard'); const [selectedDomainId, setSelectedDomainId] = useState<string>()
   const [toast, setToast] = useState(''); const [mobileOpen, setMobileOpen] = useState(false); const [grants, setGrants] = useState<RootGrant[]>([]); const [accounts, setAccounts] = useState<AliyunAccount[]>([])
   const [grantPage, setGrantPage] = useState<PageMeta>(emptyPage); const [dnsPage, setDnsPage] = useState<PageMeta>(emptyPage)
@@ -67,6 +68,9 @@ export function AdminApp({ initialState }: { initialState?: PlatformState }) {
   const [pages, setPages] = useState<Record<'customers' | 'domains' | 'orders', PageMeta>>(() => ({ customers: initialState ? { page: 1, totalPages: 1, total: initialState.customers.length } : emptyPage, domains: initialState ? { page: 1, totalPages: 1, total: initialState.domains.length } : emptyPage, orders: initialState ? { page: 1, totalPages: 1, total: initialState.orders.length } : emptyPage }))
   useEffect(() => { if (initialState) return; let active = true; void (async () => {
     try {
+      const installation = await api.installationStatus()
+      if (!active) return
+      if (installation.required) { setAuthStatus('database-setup'); return }
       const setup = await api.setupStatus()
       if (!active) return
       if (setup.required) { setAuthStatus('setup'); return }
@@ -113,9 +117,24 @@ export function AdminApp({ initialState }: { initialState?: PlatformState }) {
   async function removeDomain(domain: DomainAsset, dnsAction: DomainRemovalDnsAction) { try { const success = dnsAction === 'delete' ? `${domain.name} 的线上解析已删除并移出域名池` : `${domain.name} 已移出，线上解析已保留`; if (authStatus === 'demo') { setState(current => removeDomainFromState(current, domain.id)); setToast(success); return } let queued = false; const outcome = await mutateThenRefresh(async () => { const result = await api.removeDomainAsset(domain.id, dnsAction); queued = result.queued; if (!queued) setState(current => removeDomainFromState(current, domain.id)) }, refreshDomainAssets); if (queued) setToast(outcome.refreshError ? '远端删除已进入后台重试队列，域名列表刷新失败' : '远端删除已进入后台重试队列，完成后会自动移出域名池'); else setToast(outcome.refreshError ? `${success}，但列表刷新失败，请重新进入域名资产` : success) } catch (error) { setToast(error instanceof Error ? error.message : '域名移除失败'); throw error } }
   async function login(email: string, password: string) { setLoginError(''); try { await api.login(email, password); const [nextState, nextAccounts, customers, domains, orders, options] = await Promise.all([api.getBootstrap(), api.listAliyunAccounts(), api.adminCustomers(), api.adminDomains(), api.adminOrders(), api.adminOrderOptions()]); setState({ ...nextState, customers: customers.items, domains: domains.items, orders: orders.items }); setPages({ customers, domains, orders }); setOrderOptions(options); setAccounts(nextAccounts); setAuthStatus('authenticated') } catch (error) { setLoginError(error instanceof Error ? error.message : '登录失败，请重试') } }
   async function setupAdmin(setupToken: string, email: string, password: string) { await api.setupAdmin(setupToken, email, password); setLoginError(''); setAuthStatus('unauthenticated') }
+  async function installDatabase(input: DatabaseSetupInput) {
+    await api.installDatabase(input)
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      await new Promise(resolve => window.setTimeout(resolve, 750))
+      try {
+        const installation = await api.installationStatus()
+        if (installation.required) continue
+        const setup = await api.setupStatus()
+        setAuthStatus(setup.required ? 'setup' : 'unauthenticated')
+        return
+      } catch { /* The installer briefly closes while the full service starts. */ }
+    }
+    throw new Error('数据库已保存，但服务初始化超时，请刷新页面或查看启动日志')
+  }
   async function logout() { try { await api.logout() } finally { setAuthStatus('unauthenticated'); setState(createDemoState()); setPage('dashboard') } }
   async function grantAction(id: string, action: 'approve' | 'reject' | 'suspend' | 'revoke') { try { if (authStatus !== 'authenticated') throw new Error('演示模式不连接授权审批服务'); await api.updateRootGrant(id, action); const nextState = await api.getBootstrap(); await loadGrants(grantPage.page); mergeSnapshot(nextState); setToast('授权状态已更新') } catch (error) { setToast(error instanceof Error ? error.message : '授权操作失败') } }
   if (authStatus === 'checking') return <LoginScreen checking onLogin={login} />
+  if (authStatus === 'database-setup') return <DatabaseSetupScreen onInstall={installDatabase} />
   if (authStatus === 'setup') return <AdminSetupScreen onSetup={setupAdmin} />
   if (authStatus === 'unauthenticated') return <LoginScreen error={loginError} onLogin={login} />
   const connected = authStatus === 'authenticated'

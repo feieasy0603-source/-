@@ -570,6 +570,9 @@ td small { display: block; margin-top: 3px; color: var(--muted); }
 .setup-assurance svg { flex: 0 0 auto; margin-top: 1px; color: var(--brand-deep); }
 .setup-assurance span { display: flex; flex-direction: column; }
 .setup-assurance strong { color: var(--ink); }
+.database-setup-panel { width: min(540px, 100%); }
+.database-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.database-fields--address { grid-template-columns: minmax(0, 1fr) 120px; }
 
 .toolbar-note { color: var(--muted); font-size: 12px; }
 .portal-login-panel { width: min(440px, 100%); }
@@ -876,6 +879,7 @@ td small { display: block; margin-top: 3px; color: var(--muted); }
   .plan-choice-grid { grid-template-columns: 1fr; }
   .payment-options button { flex: 1; justify-content: center; }
   .toolbar-note { display: none; }
+  .database-fields, .database-fields--address { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 430px) {

@@ -59,26 +59,30 @@ ON chengyu_dns.* TO 'chengyu_dns'@'127.0.0.1';
 FLUSH PRIVILEGES;
 ```
 
-MySQL 连接串中的用户名或密码若包含 `@`、`:`、`/`、`#`、`?` 等字符，必须先进行 URL 编码。
+浏览器安装向导会自动处理用户名和密码中的特殊字符，无需手工进行 URL 编码。
 
-## 4. 环境变量
+## 4. 无配置首次安装
 
-从模板创建运行配置并限制读取权限：
+不需要创建 `.env` 或手写连接串。直接启动：
 
 ```bash
-cp .env.example .env
-chmod 600 .env
+npm start
 ```
 
-生产参考配置：
+首次启动会在 `0.0.0.0:4173` 提供受安装码保护的数据库向导。打开：
 
-```env
-MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chengyu_dns
+```text
+https://你的域名/admin.html
 ```
 
-这就是完整的首次安装配置。`npm start` 会自动使用生产模式、监听 `0.0.0.0:4173`、执行迁移和基础 seed，并在 MySQL 的 `app_runtime_secrets` 表中原子生成应用密钥。多实例竞争启动时只有一个密钥会落库，其他实例读取并复用同一值。
+查看启动日志中的 `One-time database setup code`，然后在网页填写 MySQL 主机、端口、数据库名、用户名和密码。连接测试通过后：
 
-### 变量说明
+1. 连接配置以 `600` 权限写入 `.data/installation.json`。
+2. 安装服务自动切换到生产服务并执行迁移、默认套餐 seed。
+3. 应用密钥在 MySQL 的 `app_runtime_secrets` 表中原子生成；多实例复用同一值。
+4. 网页自动进入管理员创建步骤，使用同一个安装码创建首个管理员。
+
+### 高级环境变量（均非首次安装必需）
 
 | 变量 | 生产要求 | 默认值/示例 | 说明 |
 | --- | --- | --- | --- |
@@ -89,7 +93,7 @@ MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chen
 | `PUBLIC_BASE_URL` | 启用支付宝时建议配置 | 本机地址 | 支付宝回调和返回地址的基址；普通同源门户无需配置。 |
 | `ALLOWED_ORIGINS` | 多入口时可选 | 空 | 仅在页面与 API 使用不同 Origin 时配置。 |
 | `VITE_DEMO_MODE` | 源码构建时可选 | `false` | 构建期变量；官方部署包已经关闭演示模式。 |
-| `MYSQL_URL` | 必填 | `mysql://.../chengyu_dns` | MySQL 连接串，连接池上限当前为每进程 10。 |
+| `MYSQL_URL` | 旧部署/容器可选 | 空 | 配置后跳过数据库网页向导；默认读取 `.data/installation.json`。 |
 | `APP_SECRET` | 高级可选 | MySQL 自动生成 | 外部密钥管理场景可显式提供 32 字符以上随机值；新安装无需配置。 |
 | `SEED_DEMO_DATA` | 可选 | `false` | 生产环境设置为 `true` 会拒绝启动。 |
 | `SETUP_TOKEN` | 可选 | 空 | 空值时启动日志自动生成安装码；显式配置时至少 16 个字符，日志不会打印其值。安装码仅在管理员表为空时有效。 |
@@ -110,7 +114,7 @@ MYSQL_URL=mysql://chengyu_dns:replace-with-a-strong-password@127.0.0.1:3306/chen
 
 旧 `.env` 中的 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等占位值会被自动忽略，并转入浏览器安装向导；只有邮箱与密码都是真实值时才走旧版 seed 导入。
 
-默认无需手工生成密钥。数据库备份必须包含 `app_runtime_secrets`，否则恢复后的阿里云和 SMTP 密文无法解密。不要把 `.env`、AccessKey、SMTP 授权码或数据库备份提交到 Git。
+默认无需手工生成密钥。数据库备份必须包含 `app_runtime_secrets`，服务器备份需包含 `.data/installation.json`。不要把安装配置、AccessKey、SMTP 授权码或数据库备份提交到 Git。
 
 ## 5. 首次上线
 
@@ -128,9 +132,9 @@ npm start
 顺序说明：
 
 1. `build` 同时生成 `dist/`、`dist-server/`，并把 SQL 迁移复制到服务端构建目录。
-2. `npm start` 自动设置生产模式，以 MySQL 命名锁执行幂等迁移，然后初始化默认套餐和域名源。
+2. `npm start` 无数据库配置时先启动网页向导；保存连接后以 MySQL 命名锁执行幂等迁移，再初始化默认套餐和域名源。
 3. 首次启动原子生成数据库应用密钥；生产 seed 不写入示例客户、订单、订阅、域名或 DNS 记录。
-4. 管理员表为空时，启动日志显示临时安装码；打开 `/admin.html` 输入安装码、邮箱和密码创建唯一的首个管理员。
+4. 管理员表为空时，网页继续引导创建唯一的首个管理员。
 5. 进程启动后，先确认 `/api/ready` 返回 `200`，再接入流量。
 
 不需要在生产机器执行测试时，可以在 CI 中完成 `typecheck`、测试和构建，但发布包必须使用同一次提交生成的前端、服务端和迁移文件。
@@ -153,23 +157,20 @@ artifacts/chengyu-dns-deploy-0.1.0.zip
 该 ZIP 同时包含源码、`dist/`、`dist-server/`、编译后的 SQL 迁移、锁文件和部署说明，并固定排除 `.env`、`.git`、`node_modules`、日志、旧压缩包及其他本地文件。服务器解压后执行：
 
 ```bash
-cp .env.example .env
-# 编辑 .env，只填写 MYSQL_URL
-chmod 600 .env
 npm ci --omit=dev
 npm start
 ```
 
-启动后查看日志中的 `One-time setup code`，访问 `https://你的域名/admin.html` 完成管理员创建。若平台不便查看启动日志，可预先在 `.env` 设置至少 16 字符的 `SETUP_TOKEN`；服务只提示使用已配置安装码，不会打印其内容。创建成功后安装接口立即关闭，后续重启也不会再次进入安装向导。
+启动后查看日志中的 `One-time database setup code`，访问 `https://你的域名/admin.html`，依次完成数据库连接和管理员创建。创建成功后安装接口立即关闭，后续重启直接读取 `.data/installation.json`。
 
-后续覆盖上传无需再次 seed，只需保留服务器原有 `.env`，然后执行：
+后续覆盖上传无需再次安装，只需保留服务器原有 `.data/` 目录，然后执行：
 
 ```bash
 npm ci --omit=dev
 npm start
 ```
 
-`npm start` 会自动执行幂等迁移和基础 seed，再启动 API、前端静态资源和后台 worker。容器/云平台默认监听 `0.0.0.0:4173`；同机 Nginx 如需禁止外部直连可额外设置 `HOST=127.0.0.1`。上传平台若提供独立配置栏，只需录入 `MYSQL_URL`，不要把真实 `.env` 塞进压缩包。
+`npm start` 会自动执行幂等迁移和基础 seed，再启动 API、前端静态资源和后台 worker。容器/云平台默认监听 `0.0.0.0:4173`；同机 Nginx 如需禁止外部直连可额外设置 `HOST=127.0.0.1`。使用临时文件系统的容器必须把 `.data/` 挂载到持久卷，或继续通过平台密钥变量提供 `MYSQL_URL`。
 
 ## 6. Nginx HTTPS 反向代理
 
@@ -379,10 +380,11 @@ mysqldump \
 
 - MySQL 全库，包括 `schema_migrations`、通知、DNS 操作和删除 outbox。
 - MySQL 中的 `app_runtime_secrets` 表；它已包含在全库备份中。
+- `.data/installation.json`；其中包含数据库连接凭据，应单独加密保存。
 - 旧部署显式配置的 `.env` 密钥（如仍在使用）。
 - 当前应用版本号、Nginx 与 systemd 配置。
 
-新安装只需完整数据库备份即可恢复密钥和密文；若显式使用外部 `APP_SECRET` 或旧版 `CREDENTIAL_ENCRYPTION_KEYS`，还必须单独备份这些环境密钥。备份应加密、异地保存并定期演练恢复。
+新安装使用完整数据库备份恢复密钥和密文，并通过 `.data/installation.json` 重新连接数据库；若该文件丢失，可以重新进入数据库安装向导。若显式使用外部 `APP_SECRET` 或旧版 `CREDENTIAL_ENCRYPTION_KEYS`，还必须单独备份这些环境密钥。备份应加密、异地保存并定期演练恢复。
 
 ### 回滚
 
