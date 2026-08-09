@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Button, Modal, Pagination } from '../components/Ui'
 import { PortalAuthScreen } from '../components/PortalAuthScreen'
 import { createDemoState } from '../data/seed'
-import type { AliyunZoneChoice, DnsOperationSummary, DomainAsset, PlatformState, PortalOrder } from '../domain/types'
+import type { AliyunZoneChoice, DnsOperationSummary, DomainAsset, OperationsSnapshot, PlatformState, PortalOrder } from '../domain/types'
 import { AdminOrderModal, AdminOrders, matchingOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
 import { AdminDnsOperations } from '../pages/admin/AdminDnsOperations'
@@ -13,6 +13,7 @@ import { AdminSiteSettings } from '../pages/admin/AdminSiteSettings'
 import { AdminNotificationSettings } from '../pages/admin/AdminNotificationSettings'
 import { AdminCustomers } from '../pages/admin/AdminCustomers'
 import { AdminAuditLogs } from '../pages/admin/AdminAuditLogs'
+import { AdminOperations } from '../pages/admin/AdminOperations'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh, remainingSelectedZoneIds } from '../pages/admin/accountSelection'
 import { dnsEligibilityReason } from '../pages/admin/dnsEligibility'
@@ -294,6 +295,25 @@ describe('separate application entries', () => {
     expect(html).toContain('主域名授权')
     expect(html.match(/立即对账/g)).toHaveLength(2)
     expect(html.match(/disabled=""/g)).toHaveLength(1)
+  })
+
+  it('renders responsive background-job labels and distinct running states', () => {
+    const snapshot: OperationsSnapshot = {
+      backlog: { pendingNotifications: 2, dnsReconciliationBacklog: 1, domainRemovalBacklog: 0, unpaidRenewals: 3, expiringSubscriptions: 4, expiredSubscriptions: 1 },
+      jobs: [
+        { jobName: 'notifications', running: true, stale: false, consecutiveFailures: 0, lastProcessedCount: 2, lastDurationMs: 120, updatedAt: '2026-08-09 10:00:00' },
+        { jobName: 'domain_removal', running: false, stale: true, consecutiveFailures: 0, lastProcessedCount: 0, lastDurationMs: 0, updatedAt: '2026-08-09 10:00:00' },
+      ],
+      alertSettings: { enabled: true, failureThreshold: 3, backlogThreshold: 100, cooldownMinutes: 30, webhookConfigured: true },
+    }
+    const html = renderToStaticMarkup(<AdminOperations snapshot={snapshot} onRefresh={async () => undefined} onRun={async () => undefined} onSaveAlerts={async () => undefined} onTestAlert={async () => undefined} />)
+
+    expect(html).toContain('class="panel operations-backlog"')
+    expect(html).toContain('data-label="最近成功"')
+    expect(html).toContain('运行中')
+    expect(html).toContain('状态过期')
+    expect(html).toContain('badge--warning')
+    expect(html).toContain('badge--danger')
   })
 
   it('renders domain-pool and Aliyun-account tabs with password-only credential fields', () => {

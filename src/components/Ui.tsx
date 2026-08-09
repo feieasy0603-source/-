@@ -20,7 +20,7 @@ const badgeLabels: Record<string, string> = {
 }
 
 export function Badge({ value, children }: { value: string; children?: ReactNode }) {
-  const tone = ['active', 'assigned', 'connected', 'eligible', 'succeeded'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved', 'legacy', 'reconcile_required', 'reconciling', 'dispatching', 'remote_applied'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked', 'disabled', 'conflict', 'manual_review'].includes(value) ? 'danger' : 'neutral'
+  const tone = ['active', 'assigned', 'connected', 'eligible', 'succeeded'].includes(value) ? 'success' : ['pending', 'review', 'expiring', 'renewal', 'requested', 'approved', 'reserved', 'legacy', 'syncing', 'reconcile_required', 'reconciling', 'dispatching', 'remote_applied'].includes(value) ? 'warning' : ['error', 'expired', 'cancelled', 'rejected', 'revoked', 'disabled', 'conflict', 'manual_review'].includes(value) ? 'danger' : 'neutral'
   return <span className={`badge badge--${tone}`}>{children ?? badgeLabels[value] ?? value}</span>
 }
 
