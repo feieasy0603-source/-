@@ -27,9 +27,18 @@ async function normalizedFiles(directory, relativeDirectory = '') {
   return files
 }
 
+async function removeDevelopmentArtifacts(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) await removeDevelopmentArtifacts(path)
+    else if (entry.name.endsWith('.d.ts') || entry.name.endsWith('.js.map')) await rm(path)
+  }
+}
+
 try {
   await mkdir(stagingProject, { recursive: true })
   for (const item of included) { const source = join(projectRoot, item); await stat(source); await cp(source, join(stagingProject, basename(item)), { recursive: true }) }
+  await removeDevelopmentArtifacts(join(stagingProject, 'dist-server'))
   await mkdir(join(stagingProject, 'scripts'), { recursive: true })
   await cp(join(projectRoot, 'scripts/start-production.mjs'), join(stagingProject, 'scripts/start-production.mjs'))
   await cp(join(projectRoot, 'scripts/backup-production.mjs'), join(stagingProject, 'scripts/backup-production.mjs'))
