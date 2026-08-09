@@ -16,14 +16,14 @@ export function LoginScreen({ checking = false, error, onLogin }: { checking?: b
   }
   return <main className="login-screen">
     <section className="login-panel">
-      <div className="login-brand"><span className="brand__mark">{branding.brandMark}</span><div><strong>{branding.brandName}</strong><span>内部运营平台</span></div></div>
-      {checking ? <div className="login-checking"><LoaderCircle className="spin" size={24} /><strong>正在检查登录状态</strong><span>正在连接内部 API 服务</span></div> : <>
+      <div className="login-brand"><span className="brand__mark">{branding.brandMark}</span><div><strong>{branding.brandName}</strong><span>运营管理平台</span></div></div>
+      {checking ? <div className="login-checking"><LoaderCircle className="spin" size={24} /><strong>正在检查登录状态</strong><span>正在连接管理服务</span></div> : <>
         <header className="login-heading"><span><LockKeyhole size={20} /></span><div><h1>管理员登录</h1><p>仅限内部授权人员访问</p></div></header>
         <form onSubmit={submit} className="login-form">
           <Field label="管理员邮箱"><input type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com" /></Field>
           <Field label="密码"><input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} placeholder="请输入管理员密码" /></Field>
           {error && <div className="login-error" role="alert">{error}</div>}
-          <Button type="submit" variant="primary" loading={loading} icon={<KeyRound size={16} />}>登录内部平台</Button>
+          <Button type="submit" variant="primary" loading={loading} icon={<KeyRound size={16} />}>登录管理端</Button>
         </form>
       </>}
     </section>

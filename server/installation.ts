@@ -23,6 +23,13 @@ interface InstallationAppOptions {
   onInstalled?: () => void
 }
 
+interface DatabaseInstallerOptions {
+  host: string
+  port: number
+  staticDir: string
+  initialize: (mysqlUrl: string) => Promise<void>
+}
+
 function installationFile(): string {
   return resolve(process.env.CHENGYU_DATA_DIR?.trim() || '.data', 'installation.json')
 }
@@ -82,10 +89,11 @@ export function createDatabaseInstallationApp(options: InstallationAppOptions): 
   const app = express()
   const limiter = new LoginAttemptLimiter(10, 15 * 60_000)
   let installing = false
-  app.set('trust proxy', process.env.TRUST_PROXY || 'loopback')
+  app.set('trust proxy', process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal')
   app.disable('x-powered-by')
   app.use(helmet())
   app.use(express.json({ limit: '16kb' }))
+  app.get('/api/health', (_request, response) => response.json({ ok: true, installing: true }))
   app.get('/api/csrf', csrfTokenRoute(false))
   app.use(requestIntegrity({ isProduction: true }))
   app.get('/api/installation/status', (_request, response) => response.set('cache-control', 'no-store').json({ required: true }))
@@ -105,7 +113,12 @@ export function createDatabaseInstallationApp(options: InstallationAppOptions): 
       response.status(201).json({ message: '数据库连接成功，正在初始化系统', restarting: true })
     } catch (error) {
       installing = false
-      const message = error instanceof Error && !/connect|denied|timeout|ECONN|ENOTFOUND/i.test(error.message) ? error.message : '无法连接 MySQL，请检查地址、数据库、账号和网络权限'
+      const details = error instanceof Error ? error.message : ''
+      const message = /denied|permission|privilege|command/i.test(details)
+        ? 'MySQL 账号缺少初始化权限，请授予建表、修改表和索引权限后重试'
+        : details && !/connect|timeout|ECONN|ENOTFOUND/i.test(details)
+          ? details
+          : '无法连接 MySQL，请检查地址、数据库、账号和网络权限'
       response.status(400).json({ error: { code: 'DATABASE_CONNECTION_FAILED', message } })
     }
   })
@@ -116,22 +129,26 @@ export function createDatabaseInstallationApp(options: InstallationAppOptions): 
   return app
 }
 
-export async function runDatabaseInstaller(options: { host: string; port: number; staticDir: string }): Promise<string> {
+export async function runDatabaseInstaller(options: DatabaseInstallerOptions): Promise<string> {
   const setupToken = randomBytes(24).toString('base64url')
   process.env.SETUP_TOKEN ||= setupToken
   let installedUrl = ''
   let finish: ((mysqlUrl: string) => void) | undefined
   let fail: ((error: Error) => void) | undefined
   const completed = new Promise<string>((resolveCompleted, rejectCompleted) => { finish = resolveCompleted; fail = rejectCompleted })
-  let server: ReturnType<Express['listen']>
   const app = createDatabaseInstallationApp({
     setupToken,
-    onInstall: async mysqlUrl => { await testMysqlConnection(mysqlUrl); await saveInstalledMysqlUrl(mysqlUrl); installedUrl = mysqlUrl },
+    onInstall: async mysqlUrl => {
+      await testMysqlConnection(mysqlUrl)
+      await options.initialize(mysqlUrl)
+      await saveInstalledMysqlUrl(mysqlUrl)
+      installedUrl = mysqlUrl
+    },
     onInstalled: () => setTimeout(() => server.close(() => finish?.(installedUrl)), 100),
   })
   app.use(express.static(options.staticDir))
   app.get(/^(?!\/api).*/, (_request, response) => response.sendFile(resolve(options.staticDir, 'admin.html')))
-  server = app.listen(options.port, options.host, () => {
+  const server: ReturnType<Express['listen']> = app.listen(options.port, options.host, () => {
     console.log(`Database installer listening on http://${options.host}:${options.port}/admin.html`)
     console.log(`One-time database setup code: ${setupToken}`)
   })

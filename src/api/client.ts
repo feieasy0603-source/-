@@ -1,4 +1,4 @@
-import type { AdminOrderInput, AliyunAccount, AliyunZoneChoice, AuditLog, BillingCycle, Customer, DnsOperationSummary, DnsRecord, DnsRecordInput, DomainAsset, DomainRemovalDnsAction, DomainRemovalResult, EmailSettings, ImportDomainsResult, NotificationAdminSettings, NotificationTemplate, Order, PageResult, PaymentCapabilities, Plan, PlatformState, PortalDnsResource, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant, SiteSettings } from '../domain/types'
+import type { AdminAccount, AdminOrderInput, AdminRole, AlipaySettings, AliyunAccount, AliyunZoneChoice, AuditLog, BillingCycle, Customer, DnsDifferenceSnapshot, DnsOperationSummary, DnsRecord, DnsRecordInput, DomainAsset, DomainRemovalDnsAction, DomainRemovalResult, EmailSettings, ImportDomainsResult, NotificationAdminSettings, NotificationTemplate, OperationsSnapshot, Order, OrderDetail, PageResult, PaymentCapabilities, Plan, PlatformState, PortalDnsResource, PortalDomain, PortalNamespace, PortalOrder, PortalRecord, RootGrant, SiteSettings } from '../domain/types'
 
 type OrderMutationResponse = Partial<Pick<PlatformState, 'dashboard' | 'lastSyncAt'>> & { order: { id: string; status: string; number?: string; serviceName?: string; amount?: number } }
 
@@ -63,20 +63,31 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     installDatabase: (input: { setupToken: string; host: string; port: number; database: string; user: string; password: string }) => request<{ message: string; restarting: boolean }>('/api/installation/database', { method: 'POST', body: JSON.stringify(input) }),
     setupStatus: () => request<{ required: boolean }>('/api/setup/status'),
     setupAdmin: (setupToken: string, email: string, password: string) => request<{ admin: { email: string }; message: string }>('/api/setup/admin', { method: 'POST', body: JSON.stringify({ setupToken, email, password }) }),
-    getSession: () => request<{ user: { id: number; email?: string } }>('/api/me'),
+    getSession: () => request<{ user: { id: number; email?: string; role: AdminRole } }>('/api/me'),
+    listAdmins: () => request<{ admins: AdminAccount[] }>('/api/admins').then(result => result.admins),
+    createAdmin: (input: { email: string; password: string; role: AdminRole }) => request<{ admins: AdminAccount[] }>('/api/admins', { method: 'POST', body: JSON.stringify(input) }).then(result => result.admins),
+    updateAdmin: (id: number, input: { role?: AdminRole; status?: 'active' | 'disabled' }) => request<{ admins: AdminAccount[] }>(`/api/admins/${id}`, { method: 'PATCH', body: JSON.stringify(input) }).then(result => result.admins),
     login: (email: string, password: string) => request<{ user: { id: number; email: string; canAccessPortal: boolean } }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
     getBootstrap: () => request<PlatformState>('/api/bootstrap?compact=1'),
     adminCustomers: (page = 1, query = '') => pageRequest<Customer>(page, target => `/api/customers?page=${target}&pageSize=25&query=${encodeURIComponent(query)}`),
     updateCustomerStatus: (customerId: string, status: 'active' | 'paused') => request<{ customer: Pick<Customer, 'id' | 'status'> }>(`/api/customers/${encodeURIComponent(customerId)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
     deleteCustomer: (customerId: string) => request<void>(`/api/customers/${encodeURIComponent(customerId)}`, { method: 'DELETE' }),
+    revealCustomer: (customerId: string) => request<{ email: string; phone: string }>(`/api/customers/${encodeURIComponent(customerId)}/reveal`, { method: 'POST', body: JSON.stringify({ confirm: true }) }),
     adminAuditLogs: (page = 1, query = '', actorType: 'user' | 'admin' | 'system' | 'all' = 'user') => pageRequest<AuditLog>(page, target => `/api/audit-logs?page=${target}&pageSize=25&query=${encodeURIComponent(query)}&actorType=${actorType}`),
     adminDomains: (page = 1, query = '', status = 'all') => pageRequest<DomainAsset>(page, target => `/api/domains?page=${target}&pageSize=25&query=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}`),
+    updateDomainProfile: (domainId: string, profile: Pick<DomainAsset, 'registrationStatus' | 'icpNumber' | 'registrationNote' | 'portalVisible'>) => request<{ domain: Pick<DomainAsset, 'id' | 'registrationStatus' | 'icpNumber' | 'registrationNote' | 'portalVisible'> }>(`/api/domains/${encodeURIComponent(domainId)}/profile`, { method: 'PATCH', body: JSON.stringify(profile) }),
     adminOrders: (page = 1, query = '', status = 'all') => pageRequest<Order>(page, target => `/api/orders?page=${target}&pageSize=25&query=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}`),
+    adminOrderDetail: (orderId: string) => request<OrderDetail>(`/api/orders/${encodeURIComponent(orderId)}`),
+    revealPaymentProof: (orderId: string) => request<{ proof: string | null }>(`/api/orders/${encodeURIComponent(orderId)}/payment-proof/reveal`, { method: 'POST', body: JSON.stringify({ confirm: true }) }),
     adminOrderOptions: (query = '', kind: 'all' | 'customers' | 'domains' = 'all', limit = 25) => request<{ customers: Customer[]; domains: DomainAsset[] }>(`/api/order-options?query=${encodeURIComponent(query)}&kind=${kind}&limit=${limit}`),
     adminDomainRecords: (domainId: string, page = 1, query = '') => pageRequest<DnsRecord>(page, target => `/api/domains/${encodeURIComponent(domainId)}/records?page=${target}&pageSize=25&query=${encodeURIComponent(query)}`),
     adminDnsOperations: (page = 1, query = '', status = 'pending') => pageRequest<DnsOperationSummary>(page, target => `/api/dns-operations?page=${target}&pageSize=25&query=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}`),
     reconcileDnsOperation: (operationId: string) => request<{ operation: DnsOperationSummary }>(`/api/dns-operations/${encodeURIComponent(operationId)}/reconcile`, { method: 'POST' }),
+    dnsDifferences: (domainId: string) => request<DnsDifferenceSnapshot>(`/api/dns-operations/domains/${encodeURIComponent(domainId)}/differences`),
+    resolveDnsDifference: (domainId: string, key: string, strategy: 'use_local' | 'use_remote' | 'ignore', note = '') => request<DnsDifferenceSnapshot>(`/api/dns-operations/domains/${encodeURIComponent(domainId)}/differences/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify({ strategy, note }) }),
+    operations: () => request<OperationsSnapshot>('/api/operations/jobs'),
+    runOperation: (name: string) => request<OperationsSnapshot>(`/api/operations/jobs/${encodeURIComponent(name)}/run`, { method: 'POST' }),
     saveAdminDomainRecord: async (record: DnsRecord) => {
       const creating = record.remoteId.startsWith('mock-')
       const path = creating
@@ -108,12 +119,14 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     getSiteSettings: () => request<SiteSettings>('/api/site-settings'),
     updateSiteSettings: (settings: SiteSettings) => request<SiteSettings>('/api/site-settings', { method: 'PUT', body: JSON.stringify(settings) }),
     getNotificationSettings: () => request<NotificationAdminSettings>('/api/notification-settings'),
+    getAlipaySettings: () => request<{ settings: AlipaySettings }>('/api/payment-settings').then(result => result.settings),
+    updateAlipaySettings: (settings: { enabled: boolean; appId: string; sellerId: string; gateway: string; publicBaseUrl: string; privateKey?: string; alipayPublicKey?: string; clearCredentials?: boolean }) => request<{ settings: AlipaySettings }>('/api/payment-settings', { method: 'PATCH', body: JSON.stringify(settings) }).then(result => result.settings),
     updateEmailSettings: (settings: Pick<EmailSettings, 'host' | 'port' | 'secure' | 'user' | 'from'> & { password?: string; clearPassword?: boolean }) => request<EmailSettings>('/api/notification-settings', { method: 'PATCH', body: JSON.stringify(settings) }),
     updateNotificationTemplate: (template: Pick<NotificationTemplate, 'key' | 'subject' | 'body' | 'enabled'>) => request<NotificationTemplate>(`/api/notification-templates/${encodeURIComponent(template.key)}`, { method: 'PATCH', body: JSON.stringify(template) }),
     sendTestNotification: (email: string, templateKey: string) => request<{ message: string }>('/api/notification-test', { method: 'POST', body: JSON.stringify({ email, templateKey }) }),
     changeAdminPassword: (currentPassword: string, newPassword: string) => request<{ message: string }>('/api/admin/password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
     getRootGrants: (page = 1, query = '') => pageRequest<RootGrant>(page, target => `/api/root-grants?page=${target}&pageSize=25&query=${encodeURIComponent(query)}`),
-    updateRootGrant: (id: string, action: 'approve' | 'reject' | 'suspend' | 'revoke') => request<{ id: string; status: string }>(`/api/root-grants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ action }) }),
+    updateRootGrant: (id: string, action: 'approve' | 'reject' | 'suspend' | 'resume' | 'revoke') => request<{ id: string; status: string }>(`/api/root-grants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ action }) }),
     portalSession: () => request<{ user: { id: number; customerId: number; email: string; canAccessAdmin: boolean } }>('/api/portal/me'),
     portalRegister: (email: string, password: string) => request<{ user: { email: string }; message: string }>('/api/portal/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
     portalResendVerification: (email: string) => request<{ message: string }>('/api/portal/auth/resend-verification', { method: 'POST', body: JSON.stringify({ email }) }),

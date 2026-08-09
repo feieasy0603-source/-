@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { spawn } from 'node:child_process'
 import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { resolve } from 'node:path'
@@ -11,7 +12,7 @@ const requiredFiles = [
   resolve('dist-server/server/migrate.js'),
   resolve('dist-server/server/seed.js'),
   resolve('dist-server/server/installation.js'),
-  resolve('dist-server/server/migrations/026_database_runtime_secret.sql'),
+  resolve('dist-server/server/migrations/032_admin_operations.sql'),
 ]
 
 try {
@@ -22,11 +23,30 @@ try {
 }
 
 const { readInstalledMysqlUrl, runDatabaseInstaller } = await import('../dist-server/server/installation.js')
+const initializeDatabase = async mysqlUrl => {
+  for (const script of ['dist-server/server/migrate.js', 'dist-server/server/seed.js']) {
+    await new Promise((resolveChild, rejectChild) => {
+      const child = spawn(process.execPath, [resolve(script)], { env: { ...process.env, MYSQL_URL: mysqlUrl }, stdio: 'inherit' })
+      child.once('error', rejectChild)
+      child.once('exit', (code, signal) => code === 0 ? resolveChild() : rejectChild(new Error(`${script} failed (${signal || code})`)))
+    })
+  }
+}
+const startInstaller = () => runDatabaseInstaller({
+  host: process.env.HOST || '0.0.0.0',
+  port: Number(process.env.PORT || 4173),
+  staticDir: resolve('dist'),
+  initialize: initializeDatabase,
+})
 let mysqlUrl = await readInstalledMysqlUrl()
-if (!mysqlUrl) mysqlUrl = await runDatabaseInstaller({ host: process.env.HOST || '0.0.0.0', port: Number(process.env.PORT || 4173), staticDir: resolve('dist') })
+if (!mysqlUrl) mysqlUrl = await startInstaller()
+else {
+  try { await initializeDatabase(mysqlUrl) }
+  catch (error) {
+    if (process.env.MYSQL_URL?.trim()) throw error
+    console.error('Stored database configuration could not be initialized. Reopening the browser installer.', error)
+    mysqlUrl = await startInstaller()
+  }
+}
 process.env.MYSQL_URL = mysqlUrl
-
-await import('../dist-server/server/migrate.js')
-const { seedConfiguredDatabase } = await import('../dist-server/server/seed.js')
-await seedConfiguredDatabase()
 await import('../dist-server/server/server.js')

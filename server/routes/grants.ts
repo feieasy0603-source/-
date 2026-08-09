@@ -7,7 +7,7 @@ import { dnsTransactionOnConnection, withDnsRecordLock } from '../dns-transactio
 import { beginDnsOperation, runDnsOperation } from '../dns-idempotency.js'
 import { prepareDnsCreate, prepareDnsMutation } from '../dns-operation-snapshot.js'
 import { ApiError } from '../errors.js'
-import { createApprovedRootGrantOrder, type PortalOrderRouteOptions } from '../order-integrity.js'
+import { createApprovedRootGrantOrder, portalAlipayAvailable, revokeRootGrantService, type PortalOrderRouteOptions } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 import { requestedPage, routePageResult } from './pagination.js'
@@ -26,14 +26,14 @@ export function portalGrantRoutes(db: Pool | null, providers: DnsProviderResolve
     try {
       const useCase = String(request.body?.useCase ?? '').trim(); const contact = String(request.body?.contact ?? '').trim(); const cycle = String(request.body?.cycle ?? 'yearly'); const paymentMethod = String(request.body?.paymentMethod ?? 'offline')
       if (!useCase || !contact || useCase.length > 1000 || contact.length > 255 || !['monthly', 'yearly'].includes(cycle) || !['alipay', 'offline'].includes(paymentMethod)) throw new ApiError(400, 'INVALID_GRANT_REQUEST', '请填写用途、联系人、订阅周期和付款方式')
-      if (paymentMethod === 'alipay' && !routeOptions.alipayAvailable) throw new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款')
+      if (paymentMethod === 'alipay' && !await portalAlipayAvailable(routeOptions)) throw new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款')
       await connection.beginTransaction()
       const planId = String(request.body?.planId ?? '').trim()
       const [plans] = planId
         ? await connection.query<(RowDataPacket & { id: number })[]>("SELECT id FROM plans WHERE public_id=? AND kind='root' AND status='active' LIMIT 1 FOR UPDATE", [planId])
         : await connection.query<(RowDataPacket & { id: number })[]>("SELECT id FROM plans WHERE kind='root' AND status='active' ORDER BY sort_order, id LIMIT 1 FOR UPDATE")
       if (!plans[0]) throw new ApiError(404, 'PLAN_NOT_FOUND', '套餐不存在或已停用')
-      const [domains] = await connection.query<(RowDataPacket & { id: number; name: string; status: string })[]>("SELECT d.id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL AND d.status='available' AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [request.body?.domainId]); const domain = domains[0]
+      const [domains] = await connection.query<(RowDataPacket & { id: number; name: string; status: string })[]>("SELECT d.id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL AND d.portal_visible=TRUE AND d.status='available' AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1 FOR UPDATE", [request.body?.domainId]); const domain = domains[0]
       if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
       const [existingRows] = await connection.query<(RowDataPacket & { id: number; customer_id: number; status: string })[]>('SELECT id, customer_id, status FROM root_domain_grants WHERE domain_id=? LIMIT 1 FOR UPDATE', [domain.id]); const existing = existingRows[0]
       if (existing && ['requested', 'approved', 'active', 'suspended'].includes(existing.status)) throw new ApiError(409, existing.customer_id === owner(request) ? 'GRANT_ALREADY_REQUESTED' : 'ROOT_DOMAIN_OCCUPIED', existing.customer_id === owner(request) ? '已提交过该主域名申请' : '该主域名已有独占申请或授权')
@@ -94,7 +94,7 @@ export function adminGrantRoutes(db: Pool | null) {
   const router = createRouter(); const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
   router.get('/root-grants', async (request, response, next) => { try { const database = requireDb(); const paging = requestedPage(request.query); const query = String(request.query.query ?? '').trim().slice(0, 100); const like = `%${query}%`; const [[rows], [counts]] = await Promise.all([database.query<RowDataPacket[]>("SELECT g.public_id AS id, d.name AS domainName, c.public_id AS customerId, c.name AS customerName, g.status, g.use_case AS useCase, g.contact, g.cycle, g.payment_method AS paymentMethod, g.created_at AS createdAt, g.reviewed_at AS reviewedAt FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id JOIN customers c ON c.id=g.customer_id WHERE (?='' OR d.name LIKE ? OR c.name LIKE ? OR g.contact LIKE ?) ORDER BY g.created_at DESC LIMIT ? OFFSET ?", [query, like, like, like, paging.pageSize, paging.offset]), database.query<(RowDataPacket & { total: number })[]>("SELECT COUNT(*) AS total FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id JOIN customers c ON c.id=g.customer_id WHERE (?='' OR d.name LIKE ? OR c.name LIKE ? OR g.contact LIKE ?)", [query, like, like, like])]); response.json(routePageResult(rows, paging, Number(counts[0]?.total ?? 0))) } catch (error) { next(error) } })
   router.patch('/root-grants/:grantId', async (request: Request & { adminId?: number }, response, next) => {
-    const database = requireDb(); const action = String(request.body?.action ?? ''); const allowed: Record<string, string[]> = { approve: ['requested'], reject: ['requested'], suspend: ['active'], revoke: ['approved', 'active', 'suspended'] }; if (!allowed[action]) return next(new ApiError(400, 'INVALID_GRANT_ACTION', '授权操作无效'))
+    const database = requireDb(); const action = String(request.body?.action ?? ''); const allowed: Record<string, string[]> = { approve: ['requested'], reject: ['requested'], suspend: ['active'], resume: ['suspended'], revoke: ['approved', 'active', 'suspended'] }; if (!allowed[action]) return next(new ApiError(400, 'INVALID_GRANT_ACTION', '授权操作无效'))
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
@@ -103,15 +103,22 @@ export function adminGrantRoutes(db: Pool | null) {
       if (!grant) throw new ApiError(404, 'GRANT_NOT_FOUND', '授权申请不存在')
       if (!allowed[action].includes(grant.status)) throw new ApiError(409, 'GRANT_NOT_REVIEWABLE', '当前授权状态不可执行此操作')
 
-      const status = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : action === 'suspend' ? 'suspended' : 'revoked'
+      const status = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : action === 'suspend' ? 'suspended' : action === 'resume' ? 'active' : 'revoked'
       let orderNotice: Record<string, unknown> | null = null
       if (action === 'approve') {
         const order = await createApprovedRootGrantOrder(connection, { grantId: grant.id, adminId: request.adminId ?? null })
         orderNotice = { orderNumber: order.number, serviceName: order.serviceName, amount: order.amount }
+      } else if (action === 'revoke') {
+        await revokeRootGrantService(connection, grant.id, request.adminId ?? null, 'admin_revoke')
+      } else if (action === 'resume') {
+        const [subscriptions] = await connection.query<(RowDataPacket & { id: number; status: string })[]>("SELECT s.id, s.status FROM subscriptions s JOIN domains d ON d.subscription_id=s.id JOIN root_domain_grants g ON g.domain_id=d.id WHERE g.id=? AND g.customer_id=? AND s.customer_id=g.customer_id AND s.plan_kind='root' AND s.expires_at>=UTC_DATE() LIMIT 1 FOR UPDATE", [grant.id, grant.customer_id])
+        const subscription = subscriptions[0]
+        if (!subscription || !['active', 'expiring'].includes(subscription.status)) throw new ApiError(409, 'SUBSCRIPTION_INACTIVE', '订阅已到期，不能恢复授权，请先续费')
+        const [updated] = await connection.query<ResultSetHeader>('UPDATE root_domain_grants SET status=\'active\', reviewed_by=?, reviewed_at=UTC_TIMESTAMP(6) WHERE id=? AND status=\'suspended\'', [request.adminId ?? null, grant.id])
+        if (updated.affectedRows !== 1) throw new ApiError(409, 'GRANT_NOT_REVIEWABLE', '当前授权状态不可执行此操作')
       } else {
         const [updated] = await connection.query<ResultSetHeader>('UPDATE root_domain_grants SET status=?, reviewed_by=?, reviewed_at=UTC_TIMESTAMP(6) WHERE id=? AND status=?', [status, request.adminId ?? null, grant.id, grant.status])
         if (updated.affectedRows !== 1) throw new ApiError(409, 'GRANT_NOT_REVIEWABLE', '当前授权状态不可执行此操作')
-        if (action === 'revoke' && grant.status === 'approved') await connection.query("UPDATE orders SET status='cancelled', payment_status='failed' WHERE id=(SELECT order_id FROM root_domain_grants WHERE id=?) AND status IN ('pending','review')", [grant.id])
       }
 
       const [users] = await connection.query<(RowDataPacket & { id: number; email: string })[]>('SELECT id, email FROM users WHERE customer_id=? LIMIT 1', [grant.customer_id])

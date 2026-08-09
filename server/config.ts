@@ -21,6 +21,7 @@ export interface ServerConfig {
   publicBaseUrl?: string
   allowedOrigins?: string[]
   alipayAppId?: string
+  alipaySellerId?: string
   alipayPrivateKey?: string
   alipayPublicKey?: string
   alipayGateway?: string
@@ -53,7 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     port: Number(env.PORT ?? 4173),
     host: env.HOST ?? (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
-    trustProxy: env.TRUST_PROXY === 'true' ? true : env.TRUST_PROXY === 'false' ? false : env.TRUST_PROXY ?? 'loopback',
+    trustProxy: env.TRUST_PROXY === 'true' ? true : env.TRUST_PROXY === 'false' ? false : env.TRUST_PROXY ?? 'loopback, linklocal, uniquelocal',
     mysqlUrl,
     appSecret,
     sessionSecret,
@@ -69,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     publicBaseUrl,
     allowedOrigins: [...new Set(allowedOrigins)],
     alipayAppId: env.ALIPAY_APP_ID ?? '',
+    alipaySellerId: env.ALIPAY_SELLER_ID ?? '',
     alipayPrivateKey: env.ALIPAY_PRIVATE_KEY ?? '',
     alipayPublicKey: env.ALIPAY_PUBLIC_KEY ?? '',
     alipayGateway: env.ALIPAY_GATEWAY ?? 'https://openapi.alipay.com/gateway.do',

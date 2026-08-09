@@ -6,7 +6,10 @@ import { CredentialVault, type CredentialEnvelope } from '../credential-vault.js
 import { loadSiteSettings } from '../site-settings.js'
 import type { NotificationJob, NotificationRepository, NotificationSender } from './worker.js'
 
-export async function enqueueNotification(db: Pool, email: string, template: string, payload: Record<string, unknown>, userId?: number): Promise<void> { await db.query('INSERT INTO notifications (public_id, user_id, email, template, payload, next_attempt_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP(6))', [`notification-${randomUUID()}`, userId ?? null, email, template, JSON.stringify(payload)]) }
+export async function enqueueNotification(db: Pool, email: string, template: string, payload: Record<string, unknown>, userId?: number): Promise<void> {
+  const dedupeKey = ['verify_email', 'reset_password'].includes(template) ? `${template}:${email.trim().toLowerCase()}` : null
+  await db.query("INSERT INTO notifications (public_id, dedupe_key, user_id, email, template, payload, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), email=VALUES(email), payload=VALUES(payload), status='pending', attempts=0, next_attempt_at=CURRENT_TIMESTAMP(6), sent_at=NULL, last_error=NULL", [`notification-${randomUUID()}`, dedupeKey, userId ?? null, email, template, JSON.stringify(payload)])
+}
 
 export class MySqlNotificationRepository implements NotificationRepository {
   constructor(private readonly db: Pool) {}

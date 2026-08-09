@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolConnection, ResultSetHeader } from 'mysql2/promise'
-import { assertOrderActivation, isReservationOrder, type LockedOrder } from '../order-integrity.js'
+import { assertOrderActivation, isReservationOrder, type LockedOrder, type OrderActivationOptions } from '../order-integrity.js'
 
 export type PayableOrder = LockedOrder
 
-export async function activatePaidOrder(connection: PoolConnection, order: PayableOrder): Promise<number> {
-  const activation = await assertOrderActivation(connection, order)
+export async function activatePaidOrder(connection: PoolConnection, order: PayableOrder, options: OrderActivationOptions = {}): Promise<number> {
+  const activation = await assertOrderActivation(connection, order, options)
   const interval = order.cycle === 'yearly' ? '1 YEAR' : '1 MONTH'
   let subscriptionId: number
 

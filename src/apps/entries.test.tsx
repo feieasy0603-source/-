@@ -7,18 +7,20 @@ import type { AliyunZoneChoice, DnsOperationSummary, DomainAsset, PlatformState,
 import { AdminOrderModal, AdminOrders, matchingOrders, saleableDomains, selectedSaleableDomainId } from '../pages/admin/AdminOrders'
 import { AdminDashboard, dashboardTaskCount } from '../pages/admin/AdminDashboard'
 import { AdminDnsOperations } from '../pages/admin/AdminDnsOperations'
-import { AccountEditorModal, AdminDomains, DomainRemovalModal, ImportDomainsModal, domainRemovalCloseHandler, domainRemovalSubmitDisabled, IMPORT_PAGE_SIZE, isSelectableZone, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
+import { AccountEditorModal, AdminDomains, DomainProfileModal, DomainRemovalModal, ImportDomainsModal, domainRemovalCloseHandler, domainRemovalSubmitDisabled, IMPORT_PAGE_SIZE, isSelectableZone, pagedZoneChoices, toggleSelectablePage } from '../pages/admin/AdminDomains'
 import { AdminPlans } from '../pages/admin/AdminPlans'
 import { AdminSiteSettings } from '../pages/admin/AdminSiteSettings'
+import { AdminNotificationSettings } from '../pages/admin/AdminNotificationSettings'
 import { AdminCustomers } from '../pages/admin/AdminCustomers'
 import { AdminAuditLogs } from '../pages/admin/AdminAuditLogs'
 import { AdminApp, removeDomainFromState } from './AdminApp'
 import { mutateThenRefresh, remainingSelectedZoneIds } from '../pages/admin/accountSelection'
 import { dnsEligibilityReason } from '../pages/admin/dnsEligibility'
-import { hasPendingCountdown, isPortalResourceManageable, portalExpiryText, PortalApp, PortalMarket, removePortalRecord, RootPlanCheckoutModal, type PortalInitialData, upsertPortalRecord } from './PortalApp'
+import { hasPendingCountdown, isPortalResourceManageable, portalAuthInitialMode, portalExpiryText, PortalApp, PortalMarket, portalRegistrationLabel, removePortalRecord, RootPlanCheckoutModal, type PortalInitialData, upsertPortalRecord } from './PortalApp'
+import { LandingApp } from './LandingApp'
 
 const portalData: PortalInitialData = {
-  domains: [{ id: 'domain-1', name: 'example.com', status: 'available', monthlyPrice: 6, yearlyPrice: 60, rootMonthlyPrice: 29, rootYearlyPrice: 299 }],
+  domains: [{ id: 'domain-1', name: 'example.com', status: 'available', registrationStatus: 'filed', icpNumber: '粤ICP备12345678号', monthlyPrice: 6, yearlyPrice: 60, rootMonthlyPrice: 29, rootYearlyPrice: 299 }],
   plans: createDemoState().plans,
   orders: [],
   namespaces: [],
@@ -43,6 +45,24 @@ function domainProps(state = createDemoState()): Parameters<typeof AdminDomains>
 }
 
 describe('separate application entries', () => {
+  it('renders a public product home page with registration entry points', () => {
+    const html = renderToStaticMarkup(<LandingApp />)
+
+    expect(html).toContain('注册并开始接入')
+    expect(html).toContain('产品能力')
+    expect(html).toContain('三步完成接入')
+    expect(html).toContain('href="/portal.html?mode=register"')
+    expect(html).toContain('已有账号登录')
+  })
+
+  it('opens registration from the home page query and labels domain filing states', () => {
+    expect(portalAuthInitialMode('?mode=register')).toBe('register')
+    expect(portalAuthInitialMode('?mode=login')).toBe('login')
+    expect(portalRegistrationLabel('filed')).toBe('已备案')
+    expect(portalRegistrationLabel('unfiled')).toBe('未备案')
+    expect(portalRegistrationLabel('unknown')).toBe('待核验')
+  })
+
   it('renders customer controls and customer behavior logs', () => {
     const state = createDemoState()
     const customers = renderToStaticMarkup(<AdminCustomers state={state} onStatusChange={async () => undefined} onDelete={async () => undefined} />)
@@ -144,6 +164,26 @@ describe('separate application entries', () => {
     expect(html).not.toContain('独占管理整个主域名')
   })
 
+  it('shows available domain filing details in the plan center', () => {
+    const html = renderToStaticMarkup(<PortalMarket domains={[{ ...portalData.domains[0], registrationNote: '企业主体备案，可用于正式业务' }]} plans={portalData.plans} grants={portalData.grants} pagination={{ page: 1, total: 1, totalPages: 1 }} onPageChange={async () => undefined} capabilities={portalData.capabilities} onRootRequested={async () => undefined} onCreated={async () => undefined} />)
+
+    expect(html).toContain('当前域名资源')
+    expect(html).toContain('已备案')
+    expect(html).toContain('粤ICP备12345678号')
+    expect(html).toContain('企业主体备案')
+  })
+
+  it('lets administrators configure filing and portal visibility', () => {
+    const domain = { ...createDemoState().domains[0], registrationStatus: 'filed' as const, icpNumber: '粤ICP备12345678号', registrationNote: '企业主体', portalVisible: true }
+    const html = renderToStaticMarkup(<DomainProfileModal domain={domain} onClose={() => undefined} onSaved={() => undefined} />)
+
+    expect(html).toContain('备案状态')
+    expect(html).toContain('备案号为可选展示信息')
+    expect(html).toContain('备案号')
+    expect(html).toContain('客户门户正在展示')
+    expect(html).toContain('保存域名信息')
+  })
+
   it('renders shared modals with native dialog markup', () => {
     const html = renderToStaticMarkup(<Modal title="测试对话框" onClose={() => undefined}>内容</Modal>)
     expect(html).toContain('<dialog')
@@ -158,6 +198,16 @@ describe('separate application entries', () => {
     expect(html).toContain('暗黑')
     expect(html).not.toContain('type="color"')
     expect(html).not.toContain('主色')
+  })
+
+  it('renders administrator-managed Alipay settings without exposing saved keys', () => {
+    const html = renderToStaticMarkup(<AdminNotificationSettings initialData={{ settings: { host: '', port: 465, secure: true, user: '', from: '', passwordConfigured: false, source: 'environment' }, templates: [] }} onPasswordChanged={() => undefined} />)
+
+    expect(html).toContain('支付宝电脑网站支付')
+    expect(html).toContain('支付宝应用 ID')
+    expect(html).toContain('异步通知地址')
+    expect(html).toContain('应用私钥')
+    expect(html).not.toContain('ALIPAY_PRIVATE_KEY')
   })
 
   it('keeps loading buttons disabled when callers pass disabled false', () => {

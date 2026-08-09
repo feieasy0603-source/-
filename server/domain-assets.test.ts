@@ -2,7 +2,22 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Pool } from 'mysql2/promise'
 import { ApiError } from './errors.js'
 import type { DnsProvider, DnsProviderResolver } from './provider.js'
-import { domainRemovalDnsAction, removeDomainAsset } from './routes/domain-assets.js'
+import { domainProfileInput, domainRemovalDnsAction, removeDomainAsset } from './routes/domain-assets.js'
+
+describe('domain catalog profile', () => {
+  it('normalizes filed and unfiled profile data', () => {
+    expect(domainProfileInput({ registrationStatus: 'filed', icpNumber: ' 粤ICP备12345678号 ', registrationNote: ' 企业主体 ', portalVisible: true })).toEqual({ registrationStatus: 'filed', icpNumber: '粤ICP备12345678号', registrationNote: '企业主体', portalVisible: true })
+    expect(domainProfileInput({ registrationStatus: 'filed', registrationNote: '', portalVisible: true })).toEqual({ registrationStatus: 'filed', icpNumber: null, registrationNote: null, portalVisible: true })
+    expect(domainProfileInput({ registrationStatus: 'unfiled', icpNumber: 'should-clear', registrationNote: '', portalVisible: false })).toEqual({ registrationStatus: 'unfiled', icpNumber: null, registrationNote: null, portalVisible: false })
+    expect(domainProfileInput({ registrationStatus: 'unknown', portalVisible: true })).toEqual({ registrationStatus: 'unknown', icpNumber: null, registrationNote: null, portalVisible: true })
+  })
+
+  it('rejects invalid states and oversized ICP numbers', () => {
+    expect(() => domainProfileInput({ registrationStatus: 'invalid', portalVisible: true })).toThrowError(expect.objectContaining({ code: 'INVALID_DOMAIN_PROFILE' }))
+    expect(() => domainProfileInput({ registrationStatus: 'unknown', portalVisible: 'yes' })).toThrowError(expect.objectContaining({ code: 'INVALID_DOMAIN_PROFILE' }))
+    expect(() => domainProfileInput({ registrationStatus: 'filed', icpNumber: 'x'.repeat(121), portalVisible: true })).toThrowError(expect.objectContaining({ code: 'INVALID_DOMAIN_PROFILE' }))
+  })
+})
 
 const clearRelationships = {
   order_count: 0, subscription_count: 0, namespace_count: 0,

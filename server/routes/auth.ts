@@ -5,6 +5,7 @@ import type { Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import { hashSessionToken, LoginAttemptLimiter, verifyPassword } from '../auth.js'
 import { createLoginSessions, findAdminByEmail, provisionAdminPortalIdentity } from '../admin-portal-identity.js'
 import { authenticateUser, beginRegistration, completeRegistration, issueVerificationCode, resendRegistrationCode, resetPassword, UserAuthError, verifyEmailCode, MySqlUserAuthRepository } from '../user-auth.js'
+import type { AdminRole } from '../admin-access.js'
 
 export interface AuthOptions {
   db: Pool | null
@@ -32,13 +33,14 @@ function cookies(request: Request): Record<string, string> {
 }
 
 export function requireAdmin(db: Pool | null, sessionSecret = ''): RequestHandler {
-  return async (request: Request & { adminId?: number }, response: Response, next: NextFunction) => {
+  return async (request: Request & { adminId?: number; adminRole?: AdminRole }, response: Response, next: NextFunction) => {
     const token = cookies(request).chengyu_session
     if (!db || !token) return response.status(401).json({ error: { code: 'UNAUTHORIZED', message: '请先登录' } })
     try {
-      const [rows] = await db.query<(RowDataPacket & { admin_id: number })[]>('SELECT admin_id FROM sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(6) LIMIT 1', [hashSessionToken(token, sessionSecret)])
+      const [rows] = await db.query<(RowDataPacket & { admin_id: number; admin_role: AdminRole })[]>("SELECT s.admin_id, COALESCE(r.role, 'super_admin') AS admin_role FROM sessions s JOIN admins a ON a.id=s.admin_id LEFT JOIN admin_role_assignments r ON r.admin_id=a.id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6) AND a.status='active' LIMIT 1", [hashSessionToken(token, sessionSecret)])
       if (!rows[0]) return response.status(401).json({ error: { code: 'UNAUTHORIZED', message: '登录已过期，请重新登录' } })
       request.adminId = rows[0].admin_id
+      request.adminRole = rows[0].admin_role
       next()
     } catch (error) { next(error) }
   }

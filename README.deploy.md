@@ -89,8 +89,8 @@ https://你的域名/admin.html
 | `NODE_ENV` | 可选 | `npm start` 自动设为 `production` | 控制 Secure Cookie、CSRF 和生产配置校验。 |
 | `HOST` | 可选 | `0.0.0.0` | 同机 Nginx 如需限制直连可设置 `127.0.0.1`。 |
 | `PORT` | 可选 | `4173` | Node.js 监听端口。 |
-| `TRUST_PROXY` | 可选 | `loopback` | 非本机代理时按 Express 可信代理规则精确配置，禁止无条件使用 `true`。 |
-| `PUBLIC_BASE_URL` | 启用支付宝时建议配置 | 本机地址 | 支付宝回调和返回地址的基址；普通同源门户无需配置。 |
+| `TRUST_PROXY` | 可选 | 本机、链路本地与私有网段 | 自动兼容同机 Nginx 和容器内网代理；公网代理链应按 Express 可信代理规则精确配置，禁止无条件使用 `true`。 |
+| `PUBLIC_BASE_URL` | 旧版兼容 | 本机地址 | 新部署可在管理端支付宝配置中填写站点公网地址；旧部署仍可用此变量作为回退。 |
 | `ALLOWED_ORIGINS` | 多入口时可选 | 空 | 仅在页面与 API 使用不同 Origin 时配置。 |
 | `VITE_DEMO_MODE` | 源码构建时可选 | `false` | 构建期变量；官方部署包已经关闭演示模式。 |
 | `MYSQL_URL` | 旧部署/容器可选 | 空 | 配置后跳过数据库网页向导；默认读取 `.data/installation.json`。 |
@@ -102,19 +102,29 @@ https://你的域名/admin.html
 | `CREDENTIAL_ENCRYPTION_KEYS` / `CREDENTIAL_ENCRYPTION_ACTIVE_KEY_ID` | 旧版兼容 | 空 | 已有部署必须保留原密钥环；显式配置后优先于 `APP_SECRET` 派生的凭据密钥。 |
 | `ALIYUN_ACCOUNT_NAME` | 旧版 seed 可选 | `生产阿里云账号` | 新安装直接在管理端配置。 |
 | `ALIYUN_ACCESS_KEY_ID` / `ALIYUN_ACCESS_KEY_SECRET` | 旧版 seed 可选 | 空 | 新安装直接在管理端配置，避免在环境中保留 AccessKey。 |
-| `ALIPAY_APP_ID` | 启用支付宝时必填 | 空 | 支付宝开放平台应用 ID。 |
-| `ALIPAY_PRIVATE_KEY` | 启用支付宝时必填 | 空 | 应用 RSA2 PKCS#8 私钥，可用包含 `\n` 的单行形式。 |
-| `ALIPAY_PUBLIC_KEY` | 启用支付宝时必填 | 空 | 支付宝公钥，不是应用公钥。 |
-| `ALIPAY_GATEWAY` | 可选 | 正式网关 | 沙箱测试时才替换为沙箱网关。 |
+| `ALIPAY_APP_ID` | 旧版兼容 | 空 | 支付宝开放平台应用 ID；新部署直接在管理端“通知与安全 → 支付宝支付配置”保存。 |
+| `ALIPAY_SELLER_ID` | 旧版兼容 | 空 | 支付宝商户 PID，通常为 2088 开头的商户号；新部署直接在管理端保存。 |
+| `ALIPAY_PRIVATE_KEY` | 旧版兼容 | 空 | 应用 RSA2 PKCS#8 私钥；新部署不建议放在环境变量中。 |
+| `ALIPAY_PUBLIC_KEY` | 旧版兼容 | 空 | 支付宝公钥，不是应用公钥；新部署直接在管理端保存。 |
+| `ALIPAY_GATEWAY` | 旧版兼容 | 正式网关 | 新部署可在管理端切换正式/沙箱网关。 |
 | `SMTP_HOST` | 可选 | 空 | 可在首次登录后的“通知与安全”中配置。未配置时邮件任务保留但不会发送。 |
 | `SMTP_PORT` | 可选 | `465` | `465` 自动使用 TLS；其他端口是否加密可在管理端邮件设置中配置。 |
 | `SMTP_USER` | 按服务商要求 | 发信账号 | SMTP 登录用户名。 |
 | `SMTP_PASSWORD` | 按服务商要求 | 授权码 | 优先使用专用授权码，不使用邮箱登录密码。 |
 | `SMTP_FROM` | 启用邮件时必填 | `澄域 DNS <dns@example.com>` | 地址域名应与 SPF/DKIM 对齐。 |
 
-旧 `.env` 中的 `admin@example.com`、`change-me-on-first-login`、`replace-with-*` 等占位值会被自动忽略，并转入浏览器安装向导；只有邮箱与密码都是真实值时才走旧版 seed 导入。
+升级旧部署时仍兼容进程管理器已经注入的变量；全新部署不要创建 `.env`，也不要填写占位配置，统一使用网页安装向导和管理端配置。
 
 默认无需手工生成密钥。数据库备份必须包含 `app_runtime_secrets`，服务器备份需包含 `.data/installation.json`。不要把安装配置、AccessKey、SMTP 授权码或数据库备份提交到 Git。
+
+生产备份与校验可以直接执行：
+
+```bash
+npm run backup:production
+npm run backup:verify -- backups/生成的时间目录
+```
+
+备份会同时生成一致性数据库转储、`installation.json` 副本和 SHA-256 清单。恢复演练必须在隔离的 MySQL 实例导入 `database.sql`，再把同一目录中的 `installation.json` 以 `600` 权限放回 `.data/`；确认 `/api/ready`、管理员登录、支付宝配置可读和阿里云账号连接测试全部通过后才算完成。不得只恢复数据库或只恢复安装文件。
 
 ## 5. 首次上线
 
@@ -160,6 +170,8 @@ artifacts/chengyu-dns-deploy-0.1.0.zip
 npm ci --omit=dev
 npm start
 ```
+
+同一命令还会生成 `artifacts/chengyu-dns-runtime-0.1.0.zip`。这是推荐上传生产服务器的最小运行包，只包含编译产物、生产依赖清单、启动/备份脚本和部署说明，不包含 TypeScript 源码、测试或开发工具。
 
 启动后查看日志中的 `One-time database setup code`，访问 `https://你的域名/admin.html`，依次完成数据库连接和管理员创建。创建成功后安装接口立即关闭，后续重启直接读取 `.data/installation.json`。
 
@@ -214,7 +226,7 @@ location = / {
 
 同时把 `https://admin.example.net` 加入 `ALLOWED_ORIGINS`。完整 Origin 必须包含协议及非默认端口，否则写请求会返回“请求来源不受信任”。生产环境必须全程 HTTPS，否则浏览器不会发送 Secure 会话 Cookie。
 
-支付宝回调 `POST /api/payments/alipay/callback` 必须公网可达。代理不得缓存回调、改写表单请求体或将 POST 重定向到登录页。
+支付宝支付回调 `POST /api/payments/alipay/callback` 和退款消息网关 `POST /api/payments/alipay/message` 必须公网可达。代理不得缓存回调、改写表单请求体或将 POST 重定向到登录页。
 
 ## 7. systemd 服务
 
@@ -231,9 +243,9 @@ Type=simple
 User=chengyu-dns
 Group=chengyu-dns
 WorkingDirectory=/opt/chengyu-dns
-EnvironmentFile=/opt/chengyu-dns/.env
+Environment=HOST=127.0.0.1
 ExecStart=/usr/bin/node /opt/chengyu-dns/scripts/start-production.mjs
-ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent http://127.0.0.1:4173/api/ready >/dev/null && exit 0; sleep 1; done; exit 1'
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent http://127.0.0.1:4173/api/health >/dev/null && exit 0; sleep 1; done; exit 1'
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=45
@@ -246,6 +258,8 @@ ProtectHome=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+这里直接限制服务只监听本机，不使用环境配置文件。首次安装期间数据库尚未配置，`/api/ready` 必然不会就绪，因此 systemd 启动检查使用 `/api/health`；完成网页安装后，再用 `/api/ready` 判断是否可以正式接入流量。
 
 确认本机 `node` 和 `curl` 的实际路径后再启用：
 
@@ -288,11 +302,15 @@ journalctl -u chengyu-dns -f
 ### 支付宝
 
 - 使用电脑网站支付和 RSA2 密钥。
-- 异步通知地址为：`PUBLIC_BASE_URL + /api/payments/alipay/callback`。
-- 同步返回地址为：`PUBLIC_BASE_URL + /portal.html`。
-- 在支付宝开放平台配置同一地址，并确保公网 HTTPS 可访问。
-- 服务会验签、核对金额，并按支付宝交易号幂等处理重复通知。
-- 未配置完整的 App ID、应用私钥和支付宝公钥时，门户只保留线下支付能力。
+- 管理员登录后进入“通知与安全 → 支付宝电脑网站支付”，填写 App ID、商户 PID、应用私钥和支付宝公钥并启用；密钥会使用应用凭据密钥加密写入 MySQL，不会回显。
+- 管理端填写的“站点公网地址”用于生成支付异步通知地址 `/api/payments/alipay/callback`、同步返回地址 `/portal.html?payment=alipay` 和退款消息应用网关 `/api/payments/alipay/message`；旧环境变量 `PUBLIC_BASE_URL` 仅作为回退。
+- 将支付异步通知地址配置为电脑网站支付的 `notify_url`；若使用退款冲退完成通知，将退款消息应用网关配置为支付宝开放平台应用网关地址。两个地址都必须公网 HTTPS 可达且不能重定向。
+- 服务按官方 PCWEB 模式生成 RSA2 签名 POST 表单，并校验回调签名、App ID、商户 PID、订单号和金额；支付交易号与退款消息 `notify_id` 均幂等处理。
+- 已验签但订单保留资源已释放、或金额不一致的支付会记录为 `manual_review`，并向支付宝返回成功停止重试；管理员需核对订单和支付宝账单后处理退款或资源补偿。
+- 全额退款通知会将订单标记为已退款、停止对应订阅并冻结 DNS 资源；部分退款会累计退款金额，避免重复通知重复计算。
+- 未配置完整的 App ID、商户 PID、应用私钥和支付宝公钥时，门户只保留线下支付能力。
+
+生产部署不需要手工导入 SQL。`npm run package:deploy` 生成的包包含全部迁移，PM2 启动 `scripts/start-production.mjs` 时会自动执行迁移和默认数据初始化；只需保证 MySQL 数据库账号有建表、修改表和索引权限，并保留服务器 `.data` 目录。MySQL 是唯一必须持久化的业务依赖，邮件、阿里云 DNS、支付宝属于按需配置的外部服务。
 
 ### SMTP 与邮件送达
 
@@ -333,7 +351,7 @@ curl --fail https://dns.example.com/api/ready
 ```
 
 - `/api/health` 只表示 Node.js 进程存活。
-- `/api/ready` 会查询 MySQL，并确认迁移 `026_database_runtime_secret.sql` 已登记；数据库不可用或迁移未完成时返回 `503`。
+- `/api/ready` 会查询 MySQL，并确认迁移 `030_payment_reconciliation.sql` 已登记；数据库不可用或迁移未完成时返回 `503`。
 - 负载均衡器和发布系统必须使用 `/api/ready`，不能使用 `/api/health` 接流量。
 
 上线前逐项确认：
@@ -381,7 +399,7 @@ mysqldump \
 - MySQL 全库，包括 `schema_migrations`、通知、DNS 操作和删除 outbox。
 - MySQL 中的 `app_runtime_secrets` 表；它已包含在全库备份中。
 - `.data/installation.json`；其中包含数据库连接凭据，应单独加密保存。
-- 旧部署显式配置的 `.env` 密钥（如仍在使用）。
+- 旧部署由 PM2、systemd 或密钥管理服务显式注入的兼容密钥（如仍在使用）。
 - 当前应用版本号、Nginx 与 systemd 配置。
 
 新安装使用完整数据库备份恢复密钥和密文，并通过 `.data/installation.json` 重新连接数据库；若该文件丢失，可以重新进入数据库安装向导。若显式使用外部 `APP_SECRET` 或旧版 `CREDENTIAL_ENCRYPTION_KEYS`，还必须单独备份这些环境密钥。备份应加密、异地保存并定期演练恢复。
@@ -423,7 +441,7 @@ WHERE password_key_id = 'v1';
 
 - 检查浏览器地址栏的 Origin 是否完整列入 `ALLOWED_ORIGINS`。
 - 检查 Nginx 是否正确传递 `Host`、`X-Forwarded-Proto`，以及 `TRUST_PROXY` 是否匹配实际代理。
-- 修改 `.env` 后必须重启 Node.js 服务。
+- 修改 PM2、systemd 或容器启动参数后必须重启 Node.js 服务；全新部署不使用 `.env` 文件。
 - 不要混用 `localhost`、`127.0.0.1`、HTTP、HTTPS 或不同端口。
 
 ### readiness 返回 503
@@ -447,6 +465,7 @@ mysql --execute="SELECT name, applied_at FROM chengyu_dns.schema_migrations ORDE
 
 - 确认 `PUBLIC_BASE_URL` 是公网 HTTPS 地址，回调路径未被鉴权或代理拦截。
 - 区分“支付宝公钥”和“应用公钥”，确认 RSA2 私钥为 PKCS#8 格式。
+- 核对 App ID 和 2088 开头的商户 PID；缺少 PID 时系统不会开放在线支付。
 - 检查支付宝后台通知日志、应用日志、订单金额和交易号。
 - 回调必须原样转发 `application/x-www-form-urlencoded` 请求体。
 

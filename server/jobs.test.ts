@@ -63,7 +63,7 @@ describe('maintenance subscription policy', () => {
     const subscriptionUpdate = queries.find(sql => sql.startsWith('UPDATE subscriptions SET status='))
     expect(subscriptionUpdate).toContain('INTERVAL 30 DAY')
     expect(subscriptionUpdate).not.toContain('INTERVAL 7 DAY')
-    const renewalInsert = queries.find(sql => sql.startsWith('INSERT INTO orders'))
+    const renewalInsert = queries.find(sql => sql.startsWith('INSERT IGNORE INTO orders'))
     expect(renewalInsert).toContain("s.status IN ('expiring','expired')")
     const notificationInserts = queries.filter(sql => sql.startsWith('INSERT INTO notifications'))
     expect(notificationInserts).toHaveLength(2)

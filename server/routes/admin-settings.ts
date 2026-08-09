@@ -5,9 +5,11 @@ import { CredentialVault } from '../credential-vault.js'
 import { ApiError } from '../errors.js'
 import { hashPassword, verifyPassword } from '../auth.js'
 import { defaultNotificationTemplates, ManagedSmtpNotificationSender } from '../notifications/mailer.js'
+import { alipaySettingsInput, ManagedAlipayProvider } from '../payment/managed-alipay.js'
 
 type AdminRequest = Request & { adminId?: number; body: Record<string, unknown> }
 interface SettingsRow extends RowDataPacket { smtp_host: string; smtp_port: number; smtp_secure: number; smtp_user: string; smtp_from: string; password_ciphertext: string | null }
+interface PaymentSettingsRow extends RowDataPacket { enabled: number; app_id: string; seller_id: string; gateway: string; public_base_url: string; credentials_key_id: string | null; credentials_ciphertext: string | null; credentials_iv: string | null; credentials_auth_tag: string | null }
 
 function text(value: unknown, max: number): string {
   const result = String(value ?? '').trim()
@@ -44,6 +46,7 @@ async function templates(db: Pool) {
 export function adminSettingsRoutes(db: Pool | null, vault: CredentialVault, config: ServerConfig) {
   const router = createRouter()
   const requireDb = () => { if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'); return db }
+  const alipay = new ManagedAlipayProvider(db, vault, config, (config.publicBaseUrl ?? `http://127.0.0.1:${config.port}`).replace(/\/$/, ''))
 
   router.get('/notification-settings', async (_request, response, next) => { try { const database = requireDb(); response.json({ settings: await settings(database, config), templates: await templates(database) }) } catch (error) { next(error) } })
 
@@ -61,6 +64,29 @@ export function adminSettingsRoutes(db: Pool | null, vault: CredentialVault, con
         await connection.commit()
       } catch (error) { await connection.rollback(); throw error } finally { connection.release() }
       response.json(await settings(database, config))
+    } catch (error) { next(error) }
+  })
+
+  router.get('/payment-settings', async (_request, response, next) => { try { response.json({ settings: await alipay.settings() }) } catch (error) { next(error) } })
+
+  router.patch('/payment-settings', async (request: AdminRequest, response, next) => {
+    try {
+      const database = requireDb(); const input = alipaySettingsInput(request.body ?? {}); const connection = await database.getConnection()
+      try {
+        await connection.beginTransaction()
+        const [rows] = await connection.query<PaymentSettingsRow[]>('SELECT enabled, app_id, seller_id, gateway, public_base_url, credentials_key_id, credentials_ciphertext, credentials_iv, credentials_auth_tag FROM payment_settings WHERE id=1 FOR UPDATE')
+        const current = rows[0]
+        const hasNewCredentials = Boolean(input.privateKey && input.alipayPublicKey)
+        const hasCurrentCredentials = Boolean(current?.credentials_key_id && current.credentials_ciphertext && current.credentials_iv && current.credentials_auth_tag)
+        const hasEffectiveCredentials = input.clearCredentials ? false : hasNewCredentials || hasCurrentCredentials
+        if (input.enabled && (!input.appId || !input.sellerId || !hasEffectiveCredentials)) throw new ApiError(400, 'INVALID_ALIPAY_SETTINGS', '启用支付宝前必须填写应用 ID、商户 PID 和完整 RSA2 密钥')
+        let envelope = current && hasCurrentCredentials ? { keyId: current.credentials_key_id!, ciphertext: current.credentials_ciphertext!, iv: current.credentials_iv!, authTag: current.credentials_auth_tag! } : null
+        if (hasNewCredentials) envelope = vault.encryptAlipayCredentials({ privateKey: input.privateKey!, alipayPublicKey: input.alipayPublicKey! })
+        if (input.clearCredentials) envelope = null
+        await connection.query('UPDATE payment_settings SET enabled=?, app_id=?, seller_id=?, gateway=?, public_base_url=?, credentials_key_id=?, credentials_ciphertext=?, credentials_iv=?, credentials_auth_tag=?, updated_by=? WHERE id=1', [input.enabled, input.appId, input.sellerId, input.gateway, input.publicBaseUrl, envelope?.keyId ?? null, envelope?.ciphertext ?? null, envelope?.iv ?? null, envelope?.authTag ?? null, request.adminId ?? null])
+        await connection.commit()
+      } catch (error) { await connection.rollback(); throw error } finally { connection.release() }
+      response.json({ settings: await alipay.settings() })
     } catch (error) { next(error) }
   })
 
@@ -87,7 +113,7 @@ export function adminSettingsRoutes(db: Pool | null, vault: CredentialVault, con
 
   router.post('/admin/password', async (request: AdminRequest, response, next) => {
     const database = requireDb(); const currentPassword = String(request.body?.currentPassword ?? ''); const newPassword = String(request.body?.newPassword ?? '')
-    if (!currentPassword || newPassword.length < 8 || newPassword.length > 1024 || currentPassword === newPassword) return next(new ApiError(400, 'INVALID_PASSWORD', '新密码至少 8 个字符，且不能与当前密码相同'))
+    if (!currentPassword || newPassword.length < 12 || newPassword.length > 1024 || currentPassword === newPassword) return next(new ApiError(400, 'INVALID_PASSWORD', '新密码至少 12 个字符，且不能与当前密码相同'))
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction(); const [rows] = await connection.query<(RowDataPacket & { id: number; password_hash: string })[]>('SELECT id, password_hash FROM admins WHERE id=? AND status=\'active\' LIMIT 1 FOR UPDATE', [request.adminId]); const admin = rows[0]

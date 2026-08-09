@@ -45,7 +45,7 @@ describe('first administrator setup', () => {
 
   it('creates exactly the first administrator and closes setup afterwards', async () => {
     const database = setupDatabase()
-    const payload = { setupToken: 'valid-setup-token-1234', email: 'Admin@Example.com', password: 'password123' }
+    const payload = { setupToken: 'valid-setup-token-1234', email: 'Admin@Example.com', password: 'password12345' }
     await request(app(database.pool)).post('/api/setup/admin').send(payload).expect(201).expect(({ body }) => expect(body.admin.email).toBe('admin@example.com'))
     expect(database.adminCount).toBe(1)
     await request(app(database.pool)).post('/api/setup/admin').send(payload).expect(409)

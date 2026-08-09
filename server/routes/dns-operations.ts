@@ -4,6 +4,8 @@ import { getDnsOperation, listDnsOperations, reconcileDnsOperation } from '../dn
 import { ApiError } from '../errors.js'
 import type { DnsProviderResolver } from '../provider.js'
 import { requestedPage } from './pagination.js'
+import { listDnsDifferences, resolveDnsDifference } from '../dns-differences.js'
+import type { AdminRequest } from '../admin-access.js'
 
 export function dnsOperationRoutes(db: Pool | null, providers: DnsProviderResolver) {
   const router = createRouter()
@@ -18,6 +20,18 @@ export function dnsOperationRoutes(db: Pool | null, providers: DnsProviderResolv
         status: String(request.query.status ?? 'pending'),
         query: String(request.query.query ?? ''),
       }))
+    } catch (error) { next(error) }
+  })
+
+  router.get('/domains/:domainId/differences', async (request, response, next) => {
+    try { response.json(await listDnsDifferences(requireDb(), providers, String(request.params.domainId))) } catch (error) { next(error) }
+  })
+
+  router.post('/domains/:domainId/differences/:key', async (request: AdminRequest, response, next) => {
+    try {
+      const strategy = String(request.body?.strategy ?? '')
+      if (!['use_local', 'use_remote', 'ignore'].includes(strategy)) throw new ApiError(400, 'INVALID_DNS_DIFFERENCE_STRATEGY', '请选择有效的差异处理方式')
+      response.json(await resolveDnsDifference(requireDb(), providers, { domainPublicId: String(request.params.domainId), key: String(request.params.key), strategy: strategy as 'use_local' | 'use_remote' | 'ignore', note: String(request.body?.note ?? ''), adminId: request.adminId, requestId: request.requestId }))
     } catch (error) { next(error) }
   })
 

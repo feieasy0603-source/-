@@ -8,7 +8,7 @@ import { beginDnsOperation, runDnsOperation } from '../dns-idempotency.js'
 import { prepareDnsCreate, prepareDnsMutation } from '../dns-operation-snapshot.js'
 import { ApiError } from '../errors.js'
 import { mapNamespaceHost, NamespaceRuleError, normalizeNamespace } from '../namespace-rules.js'
-import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder, extendOfflineReview, type PortalOrderRouteOptions } from '../order-integrity.js'
+import { CHECKOUT_HOLD_MINUTES, createCustomerSubdomainOrder, extendOfflineReview, portalAlipayAvailable, type PortalOrderRouteOptions } from '../order-integrity.js'
 import type { DnsProviderResolver, RemoteZone } from '../provider.js'
 import { parseRecordPayload } from './dns.js'
 import { requestedPage, routePageResult } from './pagination.js'
@@ -17,7 +17,7 @@ type PortalRequest = Request & { userId?: number; customerId?: number }
 interface DomainRow extends RowDataPacket { id: number; public_id: string; remote_id: string; name: string; status: string }
 interface NamespaceRow extends RowDataPacket { id: number; public_id: string; domain_id: number; customer_id: number; source_id: number; normalized_prefix: string; fqdn: string; status: string; reserved_until: Date | null; remote_id: string; domain_name: string }
 interface RecordRow extends RowDataPacket { id: number; public_id: string; source_id: number; remote_id: string; domain_id: number; remote_domain_id: string; domain_name: string; normalized_prefix: string; type: string; host: string; value: string; ttl: number; priority: number | null; updated_at: Date | string }
-interface PortalDomainRow extends RowDataPacket { id: string; name: string; status: string }
+interface PortalDomainRow extends RowDataPacket { id: string; name: string; status: string; registrationStatus: string; icpNumber: string | null; registrationNote: string | null }
 
 function customerId(request: PortalRequest): number { if (!request.customerId) throw new ApiError(401, 'UNAUTHORIZED', '请先登录'); return request.customerId }
 function routeParam(value: string | string[]): string { const result = Array.isArray(value) ? value[0] : value; if (!result) throw new ApiError(400, 'INVALID_ROUTE_PARAMETER', '路由参数无效'); return result }
@@ -30,9 +30,9 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
   router.get('/', async (request, response, next) => {
     try {
       const database = requireDb(); const paging = requestedPage(request.query); const query = String(request.query.query ?? '').trim().slice(0, 100); const like = `%${query}%`
-      const where = " FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.removed_at IS NULL AND d.status IN ('available','assigned') AND ds.provider='aliyun' AND ds.status='connected' AND (?='' OR d.name LIKE ?)"
+      const where = " FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.removed_at IS NULL AND d.portal_visible=TRUE AND d.status IN ('available','assigned') AND ds.provider='aliyun' AND ds.status='connected' AND (?='' OR d.name LIKE ?)"
       const [[rows], [counts]] = await Promise.all([
-        database.query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.removed_at IS NULL AND d.status IN ('available','assigned') AND ds.provider='aliyun' AND ds.status='connected' AND (?='' OR d.name LIKE ?) ORDER BY d.name LIMIT ? OFFSET ?", [query, like, paging.pageSize, paging.offset]),
+        database.query<PortalDomainRow[]>("SELECT d.public_id AS id, d.name, d.status, d.registration_status AS registrationStatus, d.icp_number AS icpNumber, d.registration_note AS registrationNote FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.removed_at IS NULL AND d.portal_visible=TRUE AND d.status IN ('available','assigned') AND ds.provider='aliyun' AND ds.status='connected' AND (?='' OR d.name LIKE ?) ORDER BY d.name LIMIT ? OFFSET ?", [query, like, paging.pageSize, paging.offset]),
         database.query<(RowDataPacket & { total: number })[]>(`SELECT COUNT(*) AS total${where}`, [query, like]),
       ])
       response.json(routePageResult(rows, paging, Number(counts[0]?.total ?? 0)))
@@ -41,7 +41,7 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
   router.get('/:domainId/availability', async (request: PortalRequest, response, next) => {
     try {
       const database = requireDb(); const normalized = prefix(request.query.prefix)
-      const [domains] = await database.query<DomainRow[]>("SELECT d.id, d.public_id, d.remote_id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1", [request.params.domainId])
+      const [domains] = await database.query<DomainRow[]>("SELECT d.id, d.public_id, d.remote_id, d.name, d.status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL AND d.portal_visible=TRUE AND ds.provider='aliyun' AND ds.status='connected' LIMIT 1", [request.params.domainId])
       if (!domains[0]) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
       if (!['available', 'assigned'].includes(domains[0].status)) throw new ApiError(409, 'DOMAIN_NOT_SALEABLE', '主域名当前不可销售二级域名')
       const [[rows], [rootRecords]] = await Promise.all([
@@ -53,8 +53,9 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
     } catch (error) { next(error) }
   })
   router.post('/orders', async (request: PortalRequest, response, next) => {
-    const paymentMethod = request.body?.paymentMethod ?? (routeOptions.alipayAvailable ? 'alipay' : 'offline')
-    if (paymentMethod === 'alipay' && !routeOptions.alipayAvailable) return next(new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款'))
+    const alipayAvailable = await portalAlipayAvailable(routeOptions)
+    const paymentMethod = request.body?.paymentMethod ?? (alipayAvailable ? 'alipay' : 'offline')
+    if (paymentMethod === 'alipay' && !alipayAvailable) return next(new ApiError(409, 'ALIPAY_NOT_CONFIGURED', '支付宝接口尚未配置，请选择线下付款'))
     const database = requireDb(); const connection = await database.getConnection()
     try {
       await connection.beginTransaction()
@@ -82,8 +83,8 @@ export function portalDomainRoutes(db: Pool | null, providers: DnsProviderResolv
   router.get('/resources/mine', async (request: PortalRequest, response, next) => {
     try {
       const database = requireDb(); const ownerId = customerId(request); const paging = requestedPage(request.query)
-      const [rows] = await database.query<(RowDataPacket & { kind: 'namespace' | 'grant'; autoRenew: number })[]>("SELECT resources.* FROM (SELECT CONCAT('namespace:', n.public_id) AS `key`, n.public_id AS sourceId, 'namespace' AS kind, n.fqdn, CASE WHEN s.id IS NULL OR s.status='expired' OR s.expires_at<UTC_DATE() THEN 'suspended' ELSE n.status END AS status, s.expires_at AS expiresAt, COALESCE(s.auto_renew, FALSE) AS autoRenew FROM domain_namespaces n LEFT JOIN subscriptions s ON s.id=n.subscription_id WHERE n.customer_id=? AND n.status IN ('active','suspended') UNION ALL SELECT CONCAT('grant:', g.public_id) AS `key`, g.public_id AS sourceId, 'grant' AS kind, d.name AS fqdn, CASE WHEN s.id IS NULL OR s.status='expired' OR s.expires_at<UTC_DATE() THEN 'suspended' ELSE g.status END AS status, s.expires_at AS expiresAt, COALESCE(s.auto_renew, FALSE) AS autoRenew FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id LEFT JOIN subscriptions s ON s.id=d.subscription_id AND s.domain_id=g.domain_id AND s.customer_id=g.customer_id AND s.plan_kind='root' WHERE g.customer_id=? AND g.status='active') resources ORDER BY resources.fqdn LIMIT ? OFFSET ?", [ownerId, ownerId, paging.pageSize, paging.offset])
-      const [counts] = await database.query<(RowDataPacket & { total: number })[]>("SELECT (SELECT COUNT(*) FROM domain_namespaces WHERE customer_id=? AND status IN ('active','suspended')) + (SELECT COUNT(*) FROM root_domain_grants WHERE customer_id=? AND status='active') AS total", [ownerId, ownerId])
+      const [rows] = await database.query<(RowDataPacket & { kind: 'namespace' | 'grant'; autoRenew: number })[]>("SELECT resources.* FROM (SELECT CONCAT('namespace:', n.public_id) AS `key`, n.public_id AS sourceId, 'namespace' AS kind, n.fqdn, CASE WHEN s.id IS NULL OR s.status='expired' OR s.expires_at<UTC_DATE() THEN 'suspended' ELSE n.status END AS status, s.expires_at AS expiresAt, COALESCE(s.auto_renew, FALSE) AS autoRenew FROM domain_namespaces n LEFT JOIN subscriptions s ON s.id=n.subscription_id WHERE n.customer_id=? AND n.status IN ('active','suspended') UNION ALL SELECT CONCAT('grant:', g.public_id) AS `key`, g.public_id AS sourceId, 'grant' AS kind, d.name AS fqdn, CASE WHEN s.id IS NULL OR s.status='expired' OR s.expires_at<UTC_DATE() THEN 'suspended' ELSE g.status END AS status, s.expires_at AS expiresAt, COALESCE(s.auto_renew, FALSE) AS autoRenew FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id LEFT JOIN subscriptions s ON s.id=d.subscription_id AND s.domain_id=g.domain_id AND s.customer_id=g.customer_id AND s.plan_kind='root' WHERE g.customer_id=? AND g.status IN ('active','suspended')) resources ORDER BY resources.fqdn LIMIT ? OFFSET ?", [ownerId, ownerId, paging.pageSize, paging.offset])
+      const [counts] = await database.query<(RowDataPacket & { total: number })[]>("SELECT (SELECT COUNT(*) FROM domain_namespaces WHERE customer_id=? AND status IN ('active','suspended')) + (SELECT COUNT(*) FROM root_domain_grants WHERE customer_id=? AND status IN ('active','suspended')) AS total", [ownerId, ownerId])
       response.json(routePageResult(rows.map(row => ({ ...row, autoRenew: Boolean(row.autoRenew) })), paging, Number(counts[0]?.total ?? 0)))
     } catch (error) { next(error) }
   })

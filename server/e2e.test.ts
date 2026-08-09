@@ -70,7 +70,7 @@ describe.sequential('MySQL-backed portal workflow', () => {
   const codes = new Map<string, string>(); const dns = new MemoryDnsProvider(); const keys = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   let app: ReturnType<typeof createApp>
   let admin: ReturnType<typeof request.agent>; let first: ReturnType<typeof request.agent>; let second: ReturnType<typeof request.agent>
-  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', credentialEncryptionKeys: { v1: Buffer.alloc(32, 4).toString('base64') }, credentialEncryptionActiveKeyId: 'v1', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
+  const config: ServerConfig = { ...baseConfig, mysqlUrl: testUrl.toString(), sessionSecret: 'e2e-session-secret-with-more-than-32-characters', adminEmail: 'admin@example.com', adminPassword: 'correct admin password', credentialEncryptionKeys: { v1: Buffer.alloc(32, 4).toString('base64') }, credentialEncryptionActiveKeyId: 'v1', isProduction: false, publicBaseUrl: 'https://dns.example.com', alipayAppId: '2026000000000000', alipaySellerId: '2088000000000000', alipayPrivateKey: keys.privateKey, alipayPublicKey: keys.publicKey, alipayGateway: 'https://openapi.alipay.test/gateway.do' }
 
   beforeAll(async () => {
     const root = await mysql.createConnection({ uri: serverUrl.toString() }); await root.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``); await root.query(`CREATE DATABASE \`${testDatabase}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); await root.end()
@@ -318,24 +318,50 @@ describe.sequential('MySQL-backed portal workflow', () => {
     expect((await admin.post(`/api/orders/${sharedOrder.body.order.id}/cancel`).send()).status).toBe(200)
 
     const alipayOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'pay', cycle: 'monthly', paymentMethod: 'alipay' })
-    const fields = { app_id: config.alipayAppId!, out_trade_no: alipayOrder.body.order.number, trade_no: '2026072122000001', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
+    const paymentPage = await first.get(`/api/portal/payments/alipay/${alipayOrder.body.order.id}`)
+    expect(paymentPage.status).toBe(200)
+    expect(paymentPage.headers['content-type']).toContain('text/html')
+      expect(paymentPage.headers['content-security-policy']).toContain('form-action https://openapi.alipay.test')
+      expect(paymentPage.headers['content-security-policy']).toContain('https://*.alipay.com')
+    expect(paymentPage.text).toContain('method="post"')
+    expect(paymentPage.text).toContain('FAST_INSTANT_TRADE_PAY')
+    const fields = { app_id: config.alipayAppId!, auth_app_id: config.alipayAppId!, seller_id: config.alipaySellerId!, out_trade_no: alipayOrder.body.order.number, trade_no: '2026072122000001', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
     const callback = { ...fields, sign: signAlipayFields(fields, keys.privateKey), sign_type: 'RSA2' }
     expect((await request(app).post('/api/payments/alipay/callback').type('form').send(callback)).text).toBe('success')
     expect((await request(app).post('/api/payments/alipay/callback').type('form').send(callback)).text).toBe('success')
     const [payments] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM payment_transactions WHERE provider_trade_no=?', [fields.trade_no]); expect(payments).toHaveLength(1)
 
+    const refundFields = { app_id: config.alipayAppId!, notify_id: 'refund-notify-e2e', msg_method: 'alipay.trade.refund.depositback.completed', version: '1.1', charset: 'UTF-8', biz_content: JSON.stringify({ trade_no: fields.trade_no, out_trade_no: fields.out_trade_no, out_request_no: 'REFUND_E2E_1', dback_status: 'S', dback_amount: '6.00' }) }
+    const refundMessage = { ...refundFields, sign: signAlipayFields(refundFields, keys.privateKey), sign_type: 'RSA2' }
+    expect((await request(app).post('/api/payments/alipay/message').type('form').send(refundMessage)).text).toBe('success')
+    expect((await request(app).post('/api/payments/alipay/message').type('form').send(refundMessage)).text).toBe('success')
+    const [refundReceipts] = await pool.query<mysql.RowDataPacket[]>('SELECT notify_id FROM alipay_message_receipts WHERE notify_id=?', [refundFields.notify_id]); expect(refundReceipts).toHaveLength(1)
+    const [refundedOrder] = await pool.query<(mysql.RowDataPacket & { status: string; payment_status: string })[]>('SELECT status, payment_status FROM orders WHERE number=?', [fields.out_trade_no]); expect(refundedOrder[0]).toMatchObject({ status: 'cancelled', payment_status: 'refunded' })
+    const [refundedPayment] = await pool.query<(mysql.RowDataPacket & { status: string; refunded_amount: string })[]>('SELECT status, refunded_amount FROM payment_transactions WHERE provider_trade_no=?', [fields.trade_no]); expect(refundedPayment[0]).toMatchObject({ status: 'refunded', refunded_amount: '6.00' })
+
     const lateOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'latepay', cycle: 'monthly', paymentMethod: 'alipay' })
     await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 SECOND) WHERE public_id=?', [lateOrder.body.order.id])
-    const lateFields = { app_id: config.alipayAppId!, out_trade_no: lateOrder.body.order.number, trade_no: '2026072122000002', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
+    const lateFields = { app_id: config.alipayAppId!, auth_app_id: config.alipayAppId!, seller_id: config.alipaySellerId!, out_trade_no: lateOrder.body.order.number, trade_no: '2026072122000002', trade_status: 'TRADE_SUCCESS', total_amount: '6.00' }
     const lateCallback = { ...lateFields, sign: signAlipayFields(lateFields, keys.privateKey), sign_type: 'RSA2' }
-    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(lateCallback)).text).toBe('failure')
+    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(lateCallback)).text).toBe('success')
+    const [latePayments] = await pool.query<(mysql.RowDataPacket & { status: string })[]>('SELECT status FROM payment_transactions WHERE provider_trade_no=?', [lateFields.trade_no]); expect(latePayments[0].status).toBe('success')
+
+    const reviewOrder = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'reviewpay', cycle: 'monthly', paymentMethod: 'alipay' })
+    const reviewFields = { app_id: config.alipayAppId!, auth_app_id: config.alipayAppId!, seller_id: config.alipaySellerId!, out_trade_no: reviewOrder.body.order.number, trade_no: '2026072122000003', trade_status: 'TRADE_SUCCESS', total_amount: '5.00' }
+    const reviewCallback = { ...reviewFields, sign: signAlipayFields(reviewFields, keys.privateKey), sign_type: 'RSA2' }
+    expect((await request(app).post('/api/payments/alipay/callback').type('form').send(reviewCallback)).text).toBe('success')
+    const reviewRows = (await admin.get('/api/orders?status=review')).body.items
+    expect(reviewRows.find((item: { id: string }) => item.id === reviewOrder.body.order.id)).toMatchObject({ paymentTransactionStatus: 'manual_review' })
+    expect((await admin.post(`/api/orders/${reviewOrder.body.order.id}/cancel`).send()).body.error.code).toBe('PAYMENT_REVIEW_REQUIRED')
+    expect((await admin.post(`/api/orders/${reviewOrder.body.order.id}/payment-confirm`).send()).status).toBe(200)
+    const [reviewPayments] = await pool.query<(mysql.RowDataPacket & { status: string })[]>('SELECT status FROM payment_transactions WHERE provider_trade_no=?', [reviewFields.trade_no]); expect(reviewPayments).toEqual([{ status: 'success' }])
 
     const expiring = await first.post('/api/portal/domains/orders').send({ domainId: 'domain-1', prefix: 'expire', cycle: 'monthly', paymentMethod: 'offline' })
     await pool.query('UPDATE orders SET reservation_expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [expiring.body.order.id])
     await pool.query('UPDATE domain_namespaces SET reserved_until=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE public_id=?', [expiring.body.order.namespaceId])
     await pool.query("UPDATE subscriptions SET expires_at=DATE_ADD(UTC_DATE(), INTERVAL 3 DAY) WHERE service_name='shop.example.com'")
     await first.patch(`/api/portal/domains/namespaces/${namespace.id}/renewal`).send({ enabled: true })
-    expect((await runMaintenanceJobs(pool)).released).toBe(2)
+    expect((await runMaintenanceJobs(pool)).released).toBe(1)
     await runMaintenanceJobs(pool)
     expect((await second.get('/api/portal/domains/domain-1/availability?prefix=expire')).body.available).toBe(true)
     const [renewals] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM orders WHERE source='renewal' AND service_name='shop.example.com'")
@@ -643,6 +669,31 @@ describe.sequential('MySQL-backed portal workflow', () => {
     }
   })
 
+  it('suspends, resumes, and fully revokes an active root grant', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>('SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email=\'first@example.com\' LIMIT 1')
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-active-revoke',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-active-revoke','active-revoke.test','available')")
+    try {
+      const created = await admin.post('/api/orders').send({ customerId: customers[0].public_id, domainId: 'domain-active-revoke', plan: 'root', cycle: 'monthly' })
+      expect(created.status).toBe(201)
+      const order = created.body.orders.find((item: { domainId: string; plan: string }) => item.domainId === 'domain-active-revoke' && item.plan === 'root')
+      expect((await admin.post(`/api/orders/${order.id}/payment-confirm`).send()).status).toBe(200)
+      const [[grant]] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>('SELECT public_id FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-active-revoke'])
+      expect((await admin.patch(`/api/root-grants/${grant.public_id}`).send({ action: 'suspend' })).body.status).toBe('suspended')
+      expect((await admin.patch(`/api/root-grants/${grant.public_id}`).send({ action: 'resume' })).body.status).toBe('active')
+      expect((await admin.patch(`/api/root-grants/${grant.public_id}`).send({ action: 'revoke' })).body.status).toBe('revoked')
+      const [[domain]] = await pool.query<(mysql.RowDataPacket & { status: string; customer_id: number | null; subscription_id: number | null })[]>('SELECT status, customer_id, subscription_id FROM domains WHERE public_id=?', ['domain-active-revoke'])
+      const [[subscription]] = await pool.query<(mysql.RowDataPacket & { status: string; auto_renew: number })[]>('SELECT status, auto_renew FROM subscriptions WHERE domain_id=(SELECT id FROM domains WHERE public_id=?)', ['domain-active-revoke'])
+      expect(domain).toMatchObject({ status: 'available', customer_id: null, subscription_id: null })
+      expect(subscription).toMatchObject({ status: 'expired', auto_renew: 0 })
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-active-revoke'))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-active-revoke')")
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-active-revoke')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-active-revoke')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-active-revoke'")
+    }
+  })
+
   it('rejects payment confirmation after its source becomes unavailable without recording a payment', async () => {
     const [customers] = await pool.query<(mysql.RowDataPacket & { public_id: string })[]>("SELECT c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email='first@example.com' LIMIT 1")
     await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-payment-guard',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-payment-guard','payment-guard.test','available')")
@@ -808,6 +859,29 @@ describe.sequential('MySQL-backed portal workflow', () => {
       await pool.query("DELETE FROM root_domain_grants WHERE domain_id IN (SELECT id FROM domains WHERE public_id='domain-legacy-root')")
       await pool.query("DELETE FROM audit_logs WHERE action='root_grant.legacy_repaired' AND resource_id=(SELECT CAST(id AS CHAR) FROM domains WHERE public_id='domain-legacy-root')")
       await pool.query("DELETE FROM domains WHERE public_id='domain-legacy-root'")
+    }
+  })
+
+  it('creates root renewals even when delegated namespaces coexist', async () => {
+    const [customers] = await pool.query<(mysql.RowDataPacket & { id: number; public_id: string })[]>('SELECT c.id, c.public_id FROM customers c JOIN users u ON u.customer_id=c.id WHERE u.email IN (\'first@example.com\', \'second@example.com\') ORDER BY u.email')
+    const firstCustomer = customers[0]
+    const secondCustomer = customers[1]
+    await pool.query("INSERT INTO domains (public_id, source_id, remote_id, name, status) VALUES ('domain-root-renew-coexist',(SELECT id FROM domain_sources WHERE public_id='source-aliyun-a'),'zone-root-renew-coexist','root-renew-coexist.test','assigned')")
+    const fixture = await createActiveFixtureSubscription({ tag: 'root-renew-coexist', domainId: 'domain-root-renew-coexist', customerId: firstCustomer.id, serviceName: 'root-renew-coexist.test', kind: 'root' })
+    try {
+      await pool.query("UPDATE subscriptions SET expires_at=DATE_SUB(UTC_DATE(), INTERVAL 1 DAY), auto_renew=TRUE WHERE id=?", [fixture.subscriptionId])
+      await pool.query("INSERT INTO root_domain_grants (public_id, domain_id, customer_id, order_id, plan_id, status, use_case, contact, cycle, payment_method) VALUES ('grant-root-renew-coexist',(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist'),?,?,?,'active','续费共存测试','first@example.com','monthly','offline')", [firstCustomer.id, fixture.orderId, fixture.planId])
+      await pool.query("INSERT INTO domain_namespaces (public_id, domain_id, customer_id, normalized_prefix, fqdn, status) VALUES ('namespace-root-renew-coexist',(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist'),?,'tenant','tenant.root-renew-coexist.test','active')", [secondCustomer.id])
+      await runMaintenanceJobs(pool)
+      const [renewals] = await pool.query<(mysql.RowDataPacket & { plan_kind: string; renewal_of: number })[]>('SELECT plan_kind, renewal_of FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id=?) AND source=\'renewal\'', ['domain-root-renew-coexist'])
+      expect(renewals).toEqual([expect.objectContaining({ plan_kind: 'root', renewal_of: fixture.orderId })])
+    } finally {
+      await pool.query("DELETE FROM payment_transactions WHERE order_id IN (SELECT id FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist'))")
+      await pool.query("DELETE FROM subscriptions WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist')")
+      await pool.query("DELETE FROM orders WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist')")
+      await pool.query("DELETE FROM root_domain_grants WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist')")
+      await pool.query("DELETE FROM domain_namespaces WHERE domain_id=(SELECT id FROM domains WHERE public_id='domain-root-renew-coexist')")
+      await pool.query("DELETE FROM domains WHERE public_id='domain-root-renew-coexist'")
     }
   })
 

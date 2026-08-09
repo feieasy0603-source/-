@@ -1,4 +1,6 @@
 export type ViewMode = 'admin' | 'customer'
+export type AdminRole = 'super_admin' | 'finance' | 'support' | 'dns_operator' | 'readonly'
+export interface AdminAccount { id: number; email: string; status: 'active' | 'disabled'; role: AdminRole; lastLoginAt?: string; createdAt: string }
 export type PlanKind = 'subdomain' | 'root'
 export type BillingCycle = 'monthly' | 'yearly'
 export type OrderSource = 'customer' | 'admin' | 'renewal'
@@ -65,6 +67,10 @@ export interface DomainAsset {
   removalLastError?: string
   orderCount?: number
   subscriptionCount?: number
+  registrationStatus: 'unknown' | 'unfiled' | 'filed'
+  icpNumber?: string
+  registrationNote?: string
+  portalVisible: boolean
 }
 
 export interface AliyunAccount {
@@ -106,6 +112,10 @@ export interface Order {
   amount: number
   source: OrderSource
   status: OrderStatus
+  paymentMethod?: 'alipay' | 'offline'
+  paymentStatus?: 'unpaid' | 'pending' | 'paid' | 'failed' | 'refunded'
+  reservationExpiresAt?: string
+  paymentTransactionStatus?: 'success' | 'failed' | 'refunded' | 'manual_review'
   createdAt: string
   paymentProof?: string
   renewalOf?: string
@@ -113,6 +123,11 @@ export interface Order {
   customerCompany?: string
   domainName?: string
 }
+
+export interface PaymentTransactionDetail { id: string; provider: 'alipay' | 'offline'; providerTradeNo: string; status: 'success' | 'failed' | 'refunded' | 'manual_review'; amount: number; refundedAmount: number; paidAt?: string; createdAt: string }
+export interface PaymentRefundDetail { id: string; tradeNumber: string; requestNumber: string; status: string; amount: number | null; receivedAt: string }
+export interface PaymentEventDetail { id: string; provider: 'alipay' | 'offline'; eventType: string; status: string; providerTradeNo?: string; amount?: number; requestId?: string; detail?: Record<string, unknown>; createdAt: string }
+export interface OrderDetail { order: Order & { customerName: string; customerCompany: string; email: string; phone: string; domainName: string; updatedAt: string }; transactions: PaymentTransactionDetail[]; refunds: PaymentRefundDetail[]; events: PaymentEventDetail[]; history: Array<{ action: string; detail?: Record<string, unknown>; createdAt: string }> }
 
 export interface PageResult<T> {
   items: T[]
@@ -139,6 +154,13 @@ export interface DnsOperationSummary {
   updatedAt: string
   nextReconcileAt?: string
 }
+
+export interface DnsDifferenceRecord { id?: string; remoteId: string; type: string; host: string; value: string; ttl: number; priority?: number; enabled?: boolean }
+export interface DnsDifference { key: string; kind: 'local_only' | 'remote_only' | 'changed'; ignored: boolean; ignoredNote?: string; local?: DnsDifferenceRecord; remote?: DnsDifferenceRecord; changedFields: string[] }
+export interface DnsDifferenceSnapshot { domain: { id: string; name: string }; checkedAt: string; summary: { localOnly: number; remoteOnly: number; changed: number; ignored: number }; differences: DnsDifference[] }
+
+export interface BackgroundJob { jobName: string; running: boolean; stale: boolean; lastStartedAt?: string; lastFinishedAt?: string; lastSucceededAt?: string; lastError?: string; consecutiveFailures: number; lastProcessedCount: number; lastDurationMs: number; lastDetail?: Record<string, unknown>; updatedAt: string }
+export interface OperationsSnapshot { jobs: BackgroundJob[]; backlog: { pendingNotifications: number; dnsReconciliationBacklog: number; domainRemovalBacklog: number; expiringSubscriptions: number; expiredSubscriptions: number; unpaidRenewals: number } }
 
 export interface Subscription {
   id: string
@@ -248,7 +270,32 @@ export interface NotificationTemplate {
 
 export interface NotificationAdminSettings { settings: EmailSettings; templates: NotificationTemplate[] }
 
-export interface PortalDomain { id: string; name: string; status: string; monthlyPrice?: number; yearlyPrice?: number; rootMonthlyPrice?: number; rootYearlyPrice?: number }
+export interface AlipaySettings {
+  enabled: boolean
+  appId: string
+  sellerId: string
+  gateway: string
+  publicBaseUrl: string
+  credentialsConfigured: boolean
+  available: boolean
+  source: 'database' | 'environment'
+  notifyUrl: string
+  returnUrl: string
+  messageUrl: string
+}
+
+export interface PortalDomain {
+  id: string
+  name: string
+  status: string
+  registrationStatus: 'unknown' | 'unfiled' | 'filed'
+  icpNumber?: string
+  registrationNote?: string
+  monthlyPrice?: number
+  yearlyPrice?: number
+  rootMonthlyPrice?: number
+  rootYearlyPrice?: number
+}
 export interface PortalOrder { id: string; number: string; serviceName: string; cycle: BillingCycle; amount: number; status: OrderStatus; paymentMethod?: 'alipay' | 'offline'; paymentStatus?: 'unpaid' | 'pending' | 'paid' | 'failed' | 'refunded'; reservationExpiresAt?: string; paymentProof?: string; createdAt?: string }
 export interface PortalNamespace { id: string; domainId: string; prefix: string; fqdn: string; status: string; expiresAt?: string; autoRenew: boolean }
 export interface PortalDnsResource { key: string; sourceId: string; kind: 'namespace' | 'grant'; fqdn: string; status: string; expiresAt?: string; autoRenew: boolean }

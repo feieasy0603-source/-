@@ -43,6 +43,7 @@ const replayableIndexes: Record<string, ExpectedIndex> = {
   'dns_records.idx_records_root_updated': { table: 'dns_records', columns: [{ name: 'domain_id' }, { name: 'namespace_id' }, { name: 'updated_at', direction: 'D' }] },
   'orders.idx_orders_status_created': { table: 'orders', columns: [{ name: 'status' }, { name: 'created_at', direction: 'D' }] },
   'domains.idx_domains_market': { table: 'domains', columns: [{ name: 'removed_at' }, { name: 'status' }, { name: 'name' }] },
+  'domains.idx_domains_portal': { table: 'domains', columns: [{ name: 'removed_at' }, { name: 'portal_visible' }, { name: 'status' }, { name: 'name' }] },
   'domain_namespaces.idx_namespaces_customer_status_fqdn': { table: 'domain_namespaces', columns: [{ name: 'customer_id' }, { name: 'status' }, { name: 'fqdn' }] },
   'root_domain_grants.idx_root_grants_created': { table: 'root_domain_grants', columns: [{ name: 'created_at', direction: 'D' }] },
   'dns_records.idx_records_domain_updated': { table: 'dns_records', columns: [{ name: 'domain_id' }, { name: 'updated_at', direction: 'D' }] },
@@ -116,6 +117,28 @@ async function hasExpectedReplayColumn(connection: PoolConnection, table: string
       && existing.COLUMN_DEFAULT === 'light'
       && !existing.EXTRA
   }
+  if (table === 'domains' && column === 'registration_status') {
+    return rows.length === 1
+      && existing?.COLUMN_TYPE.toLowerCase() === "enum('unknown','unfiled','filed')"
+      && existing.IS_NULLABLE === 'NO'
+      && existing.COLUMN_DEFAULT === 'unknown'
+  }
+  if (table === 'domains' && column === 'portal_visible') {
+    return rows.length === 1
+      && existing?.COLUMN_TYPE.toLowerCase() === 'tinyint(1)'
+      && existing.IS_NULLABLE === 'NO'
+      && String(existing.COLUMN_DEFAULT) === '1'
+  }
+  if (table === 'domains' && ['icp_number', 'registration_note'].includes(column)) {
+    const expected = column === 'icp_number' ? 'varchar(120)' : 'varchar(255)'
+    return rows.length === 1 && existing?.COLUMN_TYPE.toLowerCase() === expected && existing.IS_NULLABLE === 'YES' && existing.COLUMN_DEFAULT === null
+  }
+  if (table === 'payment_settings' && column === 'seller_id') {
+    return rows.length === 1
+      && existing?.COLUMN_TYPE.toLowerCase() === 'varchar(32)'
+      && existing.IS_NULLABLE === 'NO'
+      && existing.COLUMN_DEFAULT === ''
+  }
   if (!existing || rows.length !== 1 || existing.IS_NULLABLE !== 'YES' || existing.COLUMN_DEFAULT !== null) return false
   if (table === 'notifications' && column === 'dedupe_key') return existing.COLUMN_TYPE.toLowerCase() === 'varchar(255)' && !existing.EXTRA
   if (table !== 'orders' || column !== 'active_renewal_of' || existing.COLUMN_TYPE.toLowerCase() !== 'bigint unsigned' || existing.EXTRA?.toUpperCase() !== 'VIRTUAL GENERATED') return false
@@ -163,17 +186,32 @@ async function replaySafeError(connection: PoolConnection, file: string, stateme
     return false
   }
   if (file === dnsReconciliationMigration && (code === 'ER_DUP_FIELDNAME' || code === 'ER_DUP_KEYNAME')) return hasExpectedDnsReconciliationSchema(connection)
-  if (!/^0(?:09|1[0-5]|21)_/.test(file) || (code !== 'ER_DUP_FIELDNAME' && code !== 'ER_DUP_KEYNAME')) return false
+  if (!/^0(?:09|1[0-5]|21|2[78]|29)_/.test(file) || (code !== 'ER_DUP_FIELDNAME' && code !== 'ER_DUP_KEYNAME')) return false
   if (statement.startsWith('ALTER TABLE')) return hasExpectedReplayAdditions(connection, statement)
   return false
 }
 
 export async function runMigrationStatements(connection: PoolConnection, file: string, sql: string): Promise<void> {
-  for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) {
+  return runMigrationStatementsWithProgress(connection, file, sql)
+}
+
+export interface MigrationProgressOptions {
+  completedStatements?: ReadonlySet<number>
+  onStatementComplete?: (index: number, statement: string) => Promise<void>
+}
+
+export function splitMigrationStatements(sql: string): string[] {
+  return sql.split(';').map(value => value.trim()).filter(Boolean)
+}
+
+export async function runMigrationStatementsWithProgress(connection: PoolConnection, file: string, sql: string, options: MigrationProgressOptions = {}): Promise<void> {
+  for (const [index, statement] of splitMigrationStatements(sql).entries()) {
+    if (options.completedStatements?.has(index)) continue
     try {
       await connection.query(statement)
     } catch (error) {
       if (!await replaySafeError(connection, file, statement, error)) throw error
     }
+    await options.onStatementComplete?.(index, statement)
   }
 }

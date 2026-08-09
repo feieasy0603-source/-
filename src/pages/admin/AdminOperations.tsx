@@ -1,0 +1,13 @@
+import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { useState } from 'react'
+import type { OperationsSnapshot } from '../../domain/types'
+import { Badge, Button, EmptyState } from '../../components/Ui'
+
+const labels: Record<string, string> = { maintenance: '订单与订阅维护', notifications: '邮件通知发送', dns_reconciliation: 'DNS 自动对账', domain_removal: '域名移除队列' }
+
+export function AdminOperations({ snapshot, onRefresh, onRun }: { snapshot: OperationsSnapshot | null; onRefresh: () => Promise<void>; onRun: (name: string) => Promise<void> }) {
+  const [running, setRunning] = useState('')
+  if (!snapshot) return <section className="panel"><EmptyState title="正在读取后台任务" description="任务状态和积压指标加载后会显示在这里。" action={<Button onClick={() => void onRefresh()}>重新加载</Button>} /></section>
+  const backlog = snapshot.backlog
+  return <><section className="dns-summary"><div><span>待发送通知</span><strong>{backlog.pendingNotifications}</strong></div><div><span>DNS 对账积压</span><strong>{backlog.dnsReconciliationBacklog}</strong></div><div><span>域名移除积压</span><strong>{backlog.domainRemovalBacklog}</strong></div><div><span>待处理续费</span><strong>{backlog.unpaidRenewals}</strong></div><div><span>即将到期订阅</span><strong>{backlog.expiringSubscriptions}</strong></div><div><span>已到期订阅</span><strong>{backlog.expiredSubscriptions}</strong></div></section><section className="panel table-panel"><div className="table-toolbar"><strong>任务运行状态</strong><Button icon={<RefreshCw size={15} />} onClick={() => void onRefresh()}>刷新</Button></div><div className="table-scroll"><table><thead><tr><th>任务</th><th>状态</th><th>最近成功</th><th>耗时 / 处理量</th><th>连续失败</th><th>最后错误</th><th>操作</th></tr></thead><tbody>{snapshot.jobs.map(job => <tr key={job.jobName}><td><strong>{labels[job.jobName] ?? job.jobName}</strong></td><td><Badge value={job.running ? 'syncing' : job.lastError ? 'error' : 'active'}>{job.running ? '运行中' : job.stale ? '状态过期' : job.lastError ? '执行失败' : '空闲'}</Badge></td><td>{job.lastSucceededAt ?? '-'}</td><td>{job.lastDurationMs}ms · {job.lastProcessedCount} 条</td><td>{job.consecutiveFailures}</td><td><span className="operation-error" title={job.lastError}>{job.lastError ?? '-'}</span></td><td><Button variant="ghost" loading={running === job.jobName} disabled={job.running} onClick={async () => { setRunning(job.jobName); try { await onRun(job.jobName) } finally { setRunning('') } }}>立即运行</Button></td></tr>)}</tbody></table></div>{snapshot.jobs.some(job => job.consecutiveFailures > 0 || job.stale) && <div className="dns-reconciliation-note"><AlertTriangle size={16} /><span>存在连续失败或进程中断遗留状态，请查看最后错误并结合服务日志处理。</span></div>}</section></>
+}

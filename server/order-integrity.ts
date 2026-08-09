@@ -12,7 +12,11 @@ export type ManagedSource = 'customer' | 'admin' | 'renewal'
 export type ManagedCycle = 'monthly' | 'yearly'
 
 export interface PortalOrderRouteOptions {
-  alipayAvailable: boolean
+  alipayAvailable: boolean | (() => Promise<boolean>)
+}
+
+export async function portalAlipayAvailable(options: PortalOrderRouteOptions): Promise<boolean> {
+  return typeof options.alipayAvailable === 'function' ? options.alipayAvailable() : options.alipayAvailable
 }
 
 export interface CreatedManagedOrder {
@@ -66,8 +70,13 @@ export interface ActivationContext {
   rootGrant?: RootGrantRow
 }
 
+export interface OrderActivationOptions {
+  /** Verified provider callbacks may arrive after the checkout hold. */
+  allowExpiredPayment?: boolean
+}
+
 interface ManagedCustomerRow extends RowDataPacket { id: number; email: string; status: string }
-export interface ManagedDomainRow extends RowDataPacket { id: number; name: string; status: string; customer_id: number | null; subscription_id: number | null; provider: string; source_status: string }
+export interface ManagedDomainRow extends RowDataPacket { id: number; name: string; status: string; customer_id: number | null; subscription_id: number | null; provider: string; source_status: string; portal_visible: number }
 interface PlanRow extends RowDataPacket { id: number; kind: ManagedPlan; monthly_price: string; yearly_price: string }
 interface NamespaceRow extends RowDataPacket { id: number; status: string; reserved_until: Date | null; order_id: number | null; subscription_id: number | null; reservation_expired?: number }
 export interface LockedNamespaceRow extends NamespaceRow { domain_id: number; customer_id: number }
@@ -167,13 +176,13 @@ async function lockCustomerById(connection: PoolConnection, id: number): Promise
 }
 
 async function lockManagedDomain(connection: PoolConnection, publicId: string): Promise<ManagedDomainRow> {
-  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [publicId])
+  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, d.portal_visible, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.public_id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [publicId])
   if (!rows[0] || rows[0].provider !== 'aliyun' || rows[0].source_status !== 'connected') throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
   return rows[0]
 }
 
 async function lockManagedDomainById(connection: PoolConnection, id: number): Promise<ManagedDomainRow> {
-  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [id])
+  const [rows] = await connection.query<ManagedDomainRow[]>("SELECT d.id, d.name, d.status, d.customer_id, d.subscription_id, d.portal_visible, ds.provider, ds.status AS source_status FROM domains d JOIN domain_sources ds ON ds.id=d.source_id WHERE d.id=? AND d.removed_at IS NULL LIMIT 1 FOR UPDATE", [id])
   if (!rows[0] || rows[0].provider !== 'aliyun' || rows[0].source_status !== 'connected') throw new ApiError(409, 'DOMAIN_SOURCE_UNAVAILABLE', '域名来源当前不可用')
   return rows[0]
 }
@@ -207,9 +216,9 @@ function rootGrantBlocks(status: string): boolean {
   return ['requested', 'approved', 'active', 'suspended'].includes(status)
 }
 
-async function assertNoBlockingRootGrant(connection: PoolConnection, domainId: number): Promise<void> {
+async function assertNoPendingRootGrant(connection: PoolConnection, domainId: number): Promise<void> {
   const grant = await lockRootGrant(connection, domainId)
-  if (grant && rootGrantBlocks(grant.status)) throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名已有独占授权或正在审批')
+  if (grant?.status === 'requested') throw new ApiError(409, 'ROOT_DOMAIN_OCCUPIED', '主域名授权正在审批，暂不能预留二级域名')
 }
 
 async function assertNoBlockingNamespace(connection: PoolConnection, domainId: number): Promise<void> {
@@ -292,8 +301,10 @@ export async function createCustomerSubdomainOrder(connection: PoolConnection, i
   const paymentMethod = requirePaymentMethod(input.paymentMethod)
   const normalizedPrefix = requirePrefix(input.prefix)
   const domain = await lockManagedDomain(connection, input.domainPublicId)
+  if (!domain.portal_visible) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '主域名不存在')
   await lockCustomerById(connection, input.customerId)
   assertSubdomainSaleableDomain(domain)
+  await assertNoPendingRootGrant(connection, domain.id)
   const selectedPlan = await lockPlan(connection, 'subdomain', cycle, { publicId: input.planId })
   const namespace = await reserveNamespace(connection, domain, input.customerId, normalizedPrefix, checkoutReservationSql())
   const order = await insertOrder(connection, { customerId: input.customerId, domainId: domain.id, namespaceId: namespace.id, serviceName: `${normalizedPrefix}.${domain.name}`, plan: 'subdomain', planId: selectedPlan.id, cycle, amount: selectedPlan.amount, source: 'customer', status: 'pending', paymentMethod, holdSql: checkoutReservationSql(), holdMinutes: CHECKOUT_HOLD_MINUTES, namespacePublicId: namespace.publicId })
@@ -313,6 +324,7 @@ export async function createAdminOrder(connection: PoolConnection, input: AdminO
   if (plan === 'subdomain') {
     const normalizedPrefix = requirePrefix(input.prefix)
     assertSubdomainSaleableDomain(domain)
+    await assertNoPendingRootGrant(connection, domain.id)
     const namespace = await reserveNamespace(connection, domain, customer.id, normalizedPrefix, reviewReservationSql())
     const order = await insertOrder(connection, { customerId: customer.id, domainId: domain.id, namespaceId: namespace.id, serviceName: `${normalizedPrefix}.${domain.name}`, plan, planId: selectedPlan.id, cycle, amount, source: 'admin', status: 'review', paymentMethod: 'offline', holdSql: reviewReservationSql(), holdMinutes: REVIEW_HOLD_MINUTES, namespacePublicId: namespace.publicId })
     await connection.query('UPDATE domain_namespaces SET order_id=? WHERE id=?', [order.id, namespace.id])
@@ -374,7 +386,7 @@ async function assertOrderNotExpired(connection: PoolConnection, order: LockedOr
   if (!rows[0] || Number(rows[0].expired) === 1) throw new ApiError(409, 'ORDER_EXPIRED', '订单保留已到期')
 }
 
-async function lockNamespaceForOrder(connection: PoolConnection, order: LockedOrder): Promise<LockedNamespaceRow> {
+async function lockNamespaceForOrder(connection: PoolConnection, order: LockedOrder, options: OrderActivationOptions = {}): Promise<LockedNamespaceRow> {
   if (!order.namespace_id) throw new ApiError(409, 'NAMESPACE_OWNERSHIP_CONFLICT', '订单未绑定有效命名空间')
   const [rows] = await connection.query<LockedNamespaceRow[]>("SELECT id, domain_id, customer_id, status, reserved_until, order_id, subscription_id, CASE WHEN reserved_until IS NOT NULL AND reserved_until<=UTC_TIMESTAMP(6) THEN 1 ELSE 0 END AS reservation_expired FROM domain_namespaces WHERE id=? LIMIT 1 FOR UPDATE", [order.namespace_id])
   const namespace = rows[0]
@@ -382,7 +394,7 @@ async function lockNamespaceForOrder(connection: PoolConnection, order: LockedOr
 
   if (isRenewalOrder(order)) {
     if (namespace.status !== 'active' || !namespace.subscription_id) throw new ApiError(409, 'NAMESPACE_OWNERSHIP_CONFLICT', '续费命名空间不可用')
-  } else if (namespace.status !== 'reserved' || namespace.order_id !== order.id || Number(namespace.reservation_expired) === 1) {
+  } else if (namespace.status !== 'reserved' || namespace.order_id !== order.id || (!options.allowExpiredPayment && Number(namespace.reservation_expired) === 1)) {
     throw new ApiError(409, 'NAMESPACE_OWNERSHIP_CONFLICT', '命名空间预留已失效')
   }
   return namespace
@@ -427,9 +439,9 @@ async function assertRootGrantOwnership(connection: PoolConnection, order: Locke
   return { id: created.insertId, customer_id: customer.id, order_id: subscription.order_id, status: 'active' } as RootGrantRow
 }
 
-export async function assertOrderActivation(connection: PoolConnection, order: LockedOrder): Promise<ActivationContext> {
+export async function assertOrderActivation(connection: PoolConnection, order: LockedOrder, options: OrderActivationOptions = {}): Promise<ActivationContext> {
   if (!isUnpaidOrder(order)) throw new ApiError(409, 'ORDER_NOT_PAYABLE', '订单当前不可付款')
-  await assertOrderNotExpired(connection, order)
+  if (!options.allowExpiredPayment) await assertOrderNotExpired(connection, order)
 
   const domain = await lockManagedDomainById(connection, order.domain_id)
   const customer = await lockCustomerById(connection, order.customer_id)
@@ -438,17 +450,41 @@ export async function assertOrderActivation(connection: PoolConnection, order: L
 
   if (order.plan_kind === 'subdomain') {
     assertSubdomainSaleableDomain(domain)
-    namespace = await lockNamespaceForOrder(connection, order)
+    namespace = await lockNamespaceForOrder(connection, order, options)
   } else {
     if (order.namespace_id !== null) throw new ApiError(409, 'ROOT_GRANT_OWNERSHIP_CONFLICT', '整域订单不能绑定命名空间')
     if (!isRenewalOrder(order)) assertAvailableDomain(domain)
-    if ((await lockDomainNamespaces(connection, domain.id)).length) throw new ApiError(409, 'ROOT_DOMAIN_HAS_NAMESPACES', '该主域名已有客户命名空间')
+    if (!isRenewalOrder(order) && (await lockDomainNamespaces(connection, domain.id)).length) throw new ApiError(409, 'ROOT_DOMAIN_HAS_NAMESPACES', '该主域名已有客户命名空间')
   }
 
   const subscription = await lockOwnedSubscription(connection, order)
   if (namespace && isRenewalOrder(order) && namespace.subscription_id !== subscription?.id) throw new ApiError(409, 'NAMESPACE_OWNERSHIP_CONFLICT', '续费命名空间未绑定当前订阅')
   const rootGrant = order.plan_kind === 'root' ? await assertRootGrantOwnership(connection, order, domain, customer, subscription, grant) : undefined
   return { domain, subscription, namespace, rootGrant }
+}
+
+export async function revokeRootGrantService(connection: PoolConnection, grantId: number, actorId: number | null, reason: string): Promise<{ customerId: number; domainId: number; domainName: string }> {
+  const [rows] = await connection.query<(RowDataPacket & { id: number; domain_id: number; customer_id: number; order_id: number | null; status: string; domain_name: string; subscription_id: number | null })[]>(
+    'SELECT g.id, g.domain_id, g.customer_id, g.order_id, g.status, d.name AS domain_name, d.subscription_id FROM root_domain_grants g JOIN domains d ON d.id=g.domain_id WHERE g.id=? LIMIT 1 FOR UPDATE',
+    [grantId],
+  )
+  const grant = rows[0]
+  if (!grant) throw new ApiError(404, 'GRANT_NOT_FOUND', '授权申请不存在')
+  if (grant.status === 'revoked') return { customerId: grant.customer_id, domainId: grant.domain_id, domainName: grant.domain_name }
+
+  if (grant.status === 'approved' && grant.order_id) {
+    await connection.query("UPDATE orders SET status='cancelled', payment_status='failed', reservation_expires_at=NULL WHERE id=? AND status IN ('pending','review') AND payment_status IN ('unpaid','pending')", [grant.order_id])
+  }
+  if (['active', 'suspended'].includes(grant.status) && grant.subscription_id) {
+    await connection.query("UPDATE subscriptions SET status='expired', auto_renew=FALSE, expires_at=LEAST(expires_at, UTC_DATE()) WHERE id=? AND domain_id=? AND customer_id=? AND plan_kind='root'", [grant.subscription_id, grant.domain_id, grant.customer_id])
+    const [[namespaceCount]] = await connection.query<(RowDataPacket & { total: number })[]>('SELECT COUNT(*) AS total FROM domain_namespaces WHERE domain_id=? AND status IN (\'reserved\',\'active\',\'suspended\')', [grant.domain_id])
+    const [[rootRecordCount]] = await connection.query<(RowDataPacket & { total: number })[]>('SELECT COUNT(*) AS total FROM dns_records WHERE domain_id=? AND namespace_id IS NULL', [grant.domain_id])
+    const nextDomainStatus = Number(namespaceCount?.total ?? 0) > 0 || Number(rootRecordCount?.total ?? 0) > 0 ? 'assigned' : 'available'
+    await connection.query('UPDATE domains SET customer_id=NULL, subscription_id=NULL, status=? WHERE id=? AND subscription_id=? AND customer_id=?', [nextDomainStatus, grant.domain_id, grant.subscription_id, grant.customer_id])
+  }
+  await connection.query('UPDATE root_domain_grants SET status=\'revoked\', order_id=NULL, reviewed_by=?, reviewed_at=UTC_TIMESTAMP(6) WHERE id=? AND status<>\'revoked\'', [actorId, grantId])
+  await connection.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES (?, ?, 'root_grant.revoked', 'domain', ?, ?)", [actorId ? 'admin' : 'system', actorId, String(grant.domain_id), JSON.stringify({ grantId, customerId: grant.customer_id, reason })])
+  return { customerId: grant.customer_id, domainId: grant.domain_id, domainName: grant.domain_name }
 }
 
 export async function extendOfflineReview(connection: PoolConnection, publicId: string, customerId: number, proof: string): Promise<void> {

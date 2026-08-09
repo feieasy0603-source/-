@@ -20,14 +20,18 @@ describe('API boundary', () => {
 
   it('reports health without exposing credentials', async () => {
     const response = await request(createApp({ db: null })).get('/api/health')
+    const live = await request(createApp({ db: null })).get('/api/health/live')
     expect(response.status).toBe(200)
     expect(response.body).toEqual({ ok: true })
+    expect(live.status).toBe(200)
+    expect(live.body).toEqual({ ok: true })
     expect(JSON.stringify(response.body)).not.toContain('AccessKey')
   })
 
   it('reports readiness only when the database responds', async () => {
     const readyDb = { query: vi.fn(async () => [[{ ready: 1 }], []]) } as unknown as Pool
     const ready = await request(createApp({ db: readyDb })).get('/api/ready')
+    const readyAlias = await request(createApp({ db: readyDb })).get('/api/health/ready')
     const missing = await request(createApp({ db: null })).get('/api/ready')
     const outdatedDb = { query: vi.fn(async () => [[], []]) } as unknown as Pool
     const outdated = await request(createApp({ db: outdatedDb })).get('/api/ready')
@@ -35,13 +39,14 @@ describe('API boundary', () => {
     const unavailable = await request(createApp({ db: unavailableDb })).get('/api/ready')
 
     expect(ready.status).toBe(200)
+    expect(readyAlias.status).toBe(200)
     expect(ready.body).toEqual({ ok: true })
     expect(ready.headers['cache-control']).toBe('no-store')
     expect([missing.status, outdated.status, unavailable.status]).toEqual([503, 503, 503])
     expect(missing.body).toEqual({ ok: false, reason: 'database_unavailable' })
     expect(outdated.body).toEqual({ ok: false, reason: 'database_migration_required' })
     expect(unavailable.body).toEqual({ ok: false, reason: 'database_unavailable' })
-    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['026_database_runtime_secret.sql'])
+    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['032_admin_operations.sql'])
   })
 
   it('serves public site branding without requiring a session', async () => {
@@ -69,6 +74,21 @@ describe('API boundary', () => {
     expect((await request(app).post('/api/auth/logout').set('Origin', 'https://admin.example.net').set('Cookie', 'chengyu_session=session')).body.error.code).toBe('CSRF_TOKEN_INVALID')
     expect((await request(app).post('/api/auth/login').set('Origin', 'https://admin.example.net').send({ email: 'admin@example.com', password: 'unused' })).body.error.code).toBe('CSRF_TOKEN_INVALID')
     expect((await request(app).post('/api/auth/logout').set('Origin', 'https://admin.example.net').set('Cookie', `chengyu_session=session; chengyu_csrf=${token}`).set('x-csrf-token', token)).status).toBe(204)
+  })
+
+  it('does not trust a forwarded public host when the direct peer is not trusted', async () => {
+    const config = { port: 4173, host: '127.0.0.1', trustProxy: false, mysqlUrl: 'unused', sessionSecret: 'test-session-secret', adminEmail: 'admin@example.com', adminPassword: 'unused', credentialEncryptionKeys: {}, credentialEncryptionActiveKeyId: '', isProduction: true, allowedOrigins: [] }
+    const app = createApp({ db: null, config })
+
+    const response = await request(app)
+      .post('/api/auth/logout')
+      .set('Host', '127.0.0.1:4173')
+      .set('X-Forwarded-Host', 'dns.example.com')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'https://dns.example.com')
+
+    expect(response.status).toBe(403)
+    expect(response.body.error.code).toBe('ORIGIN_NOT_ALLOWED')
   })
 
   it('returns bounded customer pages with totals', async () => {
@@ -219,7 +239,7 @@ describe('API boundary', () => {
 
     expect(response.status).toBe(404)
     expect(provider.listZones).not.toHaveBeenCalled()
-    expect(writes).toEqual([])
+    expect(writes.filter(sql => !sql.includes("'admin.http.mutation'"))).toEqual([])
   })
 
   it('derives an administrator subdomain order inside one locked reservation transaction', async () => {
@@ -507,6 +527,6 @@ describe('API boundary', () => {
     const response = await (method === 'patch' ? request(app).patch(path) : request(app).post(path)).set('Cookie', 'chengyu_session=admin-token').send(body)
 
     expect(response.status).toBe(400)
-    expect(writes).toEqual([])
+    expect(writes.filter(sql => !sql.includes("'admin.http.mutation'"))).toEqual([])
   })
 })

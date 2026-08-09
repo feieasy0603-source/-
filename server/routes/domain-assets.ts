@@ -8,6 +8,7 @@ import { ApiError } from '../errors.js'
 import type { DnsProviderResolver } from '../provider.js'
 
 export type DomainRemovalDnsAction = 'preserve' | 'delete'
+export type DomainRegistrationStatus = 'unknown' | 'unfiled' | 'filed'
 
 interface DomainLookup extends RowDataPacket {
   id: number; source_id: number; remote_id: string; name: string; removed_at: Date | null
@@ -32,6 +33,17 @@ interface DomainRemovalJobRow extends RowDataPacket {
 
 export interface DomainRemovalResult { deletedRecords: number; queued?: boolean; operationId?: string }
 export interface DomainRemovalBatchResult { processed: number; succeeded: number; deferred: number }
+
+export function domainProfileInput(value: Record<string, unknown>) {
+  const registrationStatus = String(value.registrationStatus ?? '') as DomainRegistrationStatus
+  const portalVisible = value.portalVisible
+  const icpNumber = String(value.icpNumber ?? '').trim()
+  const registrationNote = String(value.registrationNote ?? '').trim()
+  if (!['unknown', 'unfiled', 'filed'].includes(registrationStatus) || typeof portalVisible !== 'boolean') throw new ApiError(400, 'INVALID_DOMAIN_PROFILE', '请选择有效的备案状态和门户展示状态')
+  if (icpNumber.length > 120) throw new ApiError(400, 'INVALID_DOMAIN_PROFILE', '备案号不能超过 120 个字符')
+  if (registrationNote.length > 255) throw new ApiError(400, 'INVALID_DOMAIN_PROFILE', '备案说明不能超过 255 个字符')
+  return { registrationStatus, icpNumber: registrationStatus === 'filed' && icpNumber ? icpNumber : null, registrationNote: registrationNote || null, portalVisible }
+}
 
 const relationshipSummarySql = `
   SELECT (SELECT COUNT(*) FROM orders WHERE domain_id=?) AS order_count,
@@ -296,6 +308,21 @@ export async function removeDomainAsset(
 
 export function domainAssetRoutes(db: Pool | null, providers: DnsProviderResolver) {
   const router = createRouter()
+  router.patch('/:domainId/profile', async (request, response, next) => {
+    if (!db) return next(new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用'))
+    const profile = domainProfileInput(request.body ?? {})
+    const connection = await db.getConnection()
+    try {
+      await connection.beginTransaction()
+      const [domains] = await connection.query<(RowDataPacket & { id: number; name: string })[]>('SELECT id, name FROM domains WHERE public_id=? AND removed_at IS NULL LIMIT 1 FOR UPDATE', [request.params.domainId])
+      const domain = domains[0]
+      if (!domain) throw new ApiError(404, 'DOMAIN_NOT_FOUND', '域名不存在')
+      await connection.query('UPDATE domains SET registration_status=?, icp_number=?, registration_note=?, portal_visible=? WHERE id=?', [profile.registrationStatus, profile.icpNumber, profile.registrationNote, profile.portalVisible, domain.id])
+      await connection.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'domain.profile.updated', 'domain', ?, ?)", [(request as Request & { adminId?: number }).adminId ?? null, request.params.domainId, JSON.stringify({ name: domain.name, ...profile })])
+      await connection.commit()
+      response.json({ domain: { id: request.params.domainId, ...profile, icpNumber: profile.icpNumber ?? undefined, registrationNote: profile.registrationNote ?? undefined } })
+    } catch (error) { await connection.rollback(); next(error) } finally { connection.release() }
+  })
   router.delete('/:domainId', async (request, response, next) => {
     try {
       if (!db) throw new ApiError(503, 'DATABASE_UNAVAILABLE', '数据库暂不可用')

@@ -2,11 +2,12 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { ApiError } from './errors.js'
 
 export interface AliyunCredentials { accessKeyId: string; accessKeySecret: string }
+export interface AlipayCredentials { privateKey: string; alipayPublicKey: string }
 export interface CredentialEnvelope { keyId: string; ciphertext: string; iv: string; authTag: string }
 interface SmtpSecret { password: string }
 
-function unavailable(): ApiError {
-  return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', '阿里云账号凭据暂不可用')
+function unavailable(message = '阿里云账号凭据暂不可用'): ApiError {
+  return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', message)
 }
 
 function decodeBase64(value: unknown, expectedLength?: number): Buffer | null {
@@ -19,6 +20,12 @@ function credentials(value: unknown): value is AliyunCredentials {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const candidate = value as Record<string, unknown>
   return typeof candidate.accessKeyId === 'string' && typeof candidate.accessKeySecret === 'string'
+}
+
+function alipayCredentials(value: unknown): value is AlipayCredentials {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const candidate = value as Record<string, unknown>
+  return typeof candidate.privateKey === 'string' && typeof candidate.alipayPublicKey === 'string'
 }
 
 export class CredentialVault {
@@ -48,7 +55,17 @@ export class CredentialVault {
 
   decrypt(envelope: CredentialEnvelope): AliyunCredentials {
     const value = this.decryptValue(envelope)
-    if (!credentials(value)) throw unavailable()
+    if (!credentials(value)) throw unavailable('阿里云账号凭据暂不可用')
+    return value
+  }
+
+  encryptAlipayCredentials(value: AlipayCredentials): CredentialEnvelope {
+    return this.encryptValue(value)
+  }
+
+  decryptAlipayCredentials(envelope: CredentialEnvelope): AlipayCredentials {
+    const value = this.decryptValue(envelope)
+    if (!alipayCredentials(value)) throw unavailable('支付宝密钥暂不可用')
     return value
   }
 
@@ -58,7 +75,7 @@ export class CredentialVault {
 
   decryptSmtpPassword(envelope: CredentialEnvelope): string {
     const value = this.decryptValue(envelope)
-    if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as Record<string, unknown>).password !== 'string') throw unavailable()
+    if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as Record<string, unknown>).password !== 'string') throw unavailable('SMTP 密码暂不可用')
     return (value as SmtpSecret).password
   }
 
