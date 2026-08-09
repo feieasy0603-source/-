@@ -5,6 +5,7 @@ export interface AliyunCredentials { accessKeyId: string; accessKeySecret: strin
 export interface AlipayCredentials { privateKey: string; alipayPublicKey: string }
 export interface CredentialEnvelope { keyId: string; ciphertext: string; iv: string; authTag: string }
 interface SmtpSecret { password: string }
+interface WebhookSecret { url: string }
 
 function unavailable(message = '阿里云账号凭据暂不可用'): ApiError {
   return new ApiError(503, 'CREDENTIALS_UNAVAILABLE', message)
@@ -77,6 +78,16 @@ export class CredentialVault {
     const value = this.decryptValue(envelope)
     if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as Record<string, unknown>).password !== 'string') throw unavailable('SMTP 密码暂不可用')
     return (value as SmtpSecret).password
+  }
+
+  encryptWebhookUrl(url: string): CredentialEnvelope {
+    return this.encryptValue({ url } satisfies WebhookSecret)
+  }
+
+  decryptWebhookUrl(envelope: CredentialEnvelope): string {
+    const value = this.decryptValue(envelope)
+    if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as Record<string, unknown>).url !== 'string') throw unavailable('告警 Webhook 暂不可用')
+    return (value as WebhookSecret).url
   }
 
   private decryptValue(envelope: CredentialEnvelope): unknown {

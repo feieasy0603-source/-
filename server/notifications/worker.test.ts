@@ -34,9 +34,10 @@ describe('notification worker', () => {
   it('reschedules failures with capped exponential backoff', async () => {
     const repository = new MemoryNotifications()
     const sender: NotificationSender = { send: async () => { throw new Error('SMTP unavailable') } }
-    await processNotificationBatch(repository, sender, new Date('2026-07-21T10:00:00Z'))
+    const result = await processNotificationBatch(repository, sender, new Date('2026-07-21T10:00:00Z'))
     expect(repository.job).toMatchObject({ attempts: 1, status: 'pending', lastError: 'SMTP unavailable' })
     expect(repository.job.nextAttemptAt?.toISOString()).toBe('2026-07-21T10:01:00.000Z')
+    expect(result).toEqual({ claimed: 1, sent: 0, retried: 1, failed: 0 })
   })
 
   it('claims due notifications inside a locking transaction', async () => {
@@ -57,7 +58,8 @@ describe('notification worker', () => {
   it('marks a delivered notification as sent', async () => {
     const repository = new MemoryNotifications()
     const sender: NotificationSender = { send: async () => undefined }
-    await processNotificationBatch(repository, sender, new Date('2026-07-21T10:00:00Z'))
+    const result = await processNotificationBatch(repository, sender, new Date('2026-07-21T10:00:00Z'))
     expect(repository.job.status).toBe('sent')
+    expect(result).toEqual({ claimed: 1, sent: 1, retried: 0, failed: 0 })
   })
 })

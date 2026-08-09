@@ -10,6 +10,7 @@ import { CredentialVault } from './credential-vault.js'
 import { runDnsReconciliationJobs, runDomainRemovalJobs, runMaintenanceJobs, runNotificationJobs } from './jobs.js'
 import type { DnsProviderResolver } from './provider.js'
 import { resolveRuntimeConfig } from './runtime-config.js'
+import type { OperationsAlertService } from './operations-alerts.js'
 
 const loadedConfig = loadConfig()
 assertDatabaseConfig(loadedConfig)
@@ -20,6 +21,7 @@ const generatedSetupToken = runtimeConfig.setupToken ? undefined : randomBytes(2
 const config = { ...runtimeConfig, setupToken: runtimeConfig.setupToken ?? generatedSetupToken }
 const app = createApp({ db, config })
 const providers = app.locals.providerResolver as DnsProviderResolver
+const operationsAlerts = app.locals.operationsAlerts as OperationsAlertService
 const staticDir = resolve('dist')
 if (existsSync(staticDir)) {
   app.use(express.static(staticDir))
@@ -44,19 +46,19 @@ let domainRemovalPromise: Promise<unknown> | null = null
 let stopping = false
 const maintenance = () => {
   if (maintenancePromise || stopping) return
-  maintenancePromise = runMaintenanceJobs(db).catch(error => console.error('Maintenance job failed', error)).finally(() => { maintenancePromise = null })
+  maintenancePromise = runMaintenanceJobs(db, null, operationsAlerts).catch(error => console.error('Maintenance job failed', error)).finally(() => { maintenancePromise = null })
 }
 const notifications = () => {
   if (notificationPromise || stopping) return
-  notificationPromise = sender.isConfigured().then(configured => configured ? runNotificationJobs(db, sender) : undefined).catch(error => console.error('Notification job failed', error)).finally(() => { notificationPromise = null })
+  notificationPromise = sender.isConfigured().then(configured => configured ? runNotificationJobs(db, sender, operationsAlerts) : undefined).catch(error => console.error('Notification job failed', error)).finally(() => { notificationPromise = null })
 }
 const reconciliation = () => {
   if (reconciliationPromise || stopping) return
-  reconciliationPromise = runDnsReconciliationJobs(db, providers).catch(error => console.error('DNS reconciliation job failed', error)).finally(() => { reconciliationPromise = null })
+  reconciliationPromise = runDnsReconciliationJobs(db, providers, 10, operationsAlerts).catch(error => console.error('DNS reconciliation job failed', error)).finally(() => { reconciliationPromise = null })
 }
 const domainRemoval = () => {
   if (domainRemovalPromise || stopping) return
-  domainRemovalPromise = runDomainRemovalJobs(db, providers).catch(error => console.error('Domain removal job failed', error)).finally(() => { domainRemovalPromise = null })
+  domainRemovalPromise = runDomainRemovalJobs(db, providers, 5, operationsAlerts).catch(error => console.error('Domain removal job failed', error)).finally(() => { domainRemovalPromise = null })
 }
 maintenance()
 notifications()

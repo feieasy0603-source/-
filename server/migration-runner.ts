@@ -49,6 +49,14 @@ const replayableIndexes: Record<string, ExpectedIndex> = {
   'dns_records.idx_records_domain_updated': { table: 'dns_records', columns: [{ name: 'domain_id' }, { name: 'updated_at', direction: 'D' }] },
   'dns_operations.uq_dns_operations_active_domain': { table: 'dns_operations', unique: true, columns: [{ name: 'active_domain_id' }] },
   'dns_operations.idx_dns_operations_pending': { table: 'dns_operations', columns: [{ name: 'status' }, { name: 'next_reconcile_at' }, { name: 'updated_at' }] },
+  'customers.idx_customers_name': { table: 'customers', columns: [{ name: 'name' }] },
+  'customers.idx_customers_company': { table: 'customers', columns: [{ name: 'company' }] },
+  'customers.idx_customers_email': { table: 'customers', columns: [{ name: 'email' }] },
+  'customers.idx_customers_phone': { table: 'customers', columns: [{ name: 'phone' }] },
+  'domains.idx_domains_name': { table: 'domains', columns: [{ name: 'name' }] },
+  'orders.idx_orders_service_name': { table: 'orders', columns: [{ name: 'service_name' }] },
+  'dns_records.idx_records_domain_host': { table: 'dns_records', columns: [{ name: 'domain_id' }, { name: 'host' }] },
+  'dns_records.idx_records_domain_type': { table: 'dns_records', columns: [{ name: 'domain_id' }, { name: 'type' }] },
 }
 
 const dnsReconciliationColumns = [
@@ -186,7 +194,7 @@ async function replaySafeError(connection: PoolConnection, file: string, stateme
     return false
   }
   if (file === dnsReconciliationMigration && (code === 'ER_DUP_FIELDNAME' || code === 'ER_DUP_KEYNAME')) return hasExpectedDnsReconciliationSchema(connection)
-  if (!/^0(?:09|1[0-5]|21|2[78]|29)_/.test(file) || (code !== 'ER_DUP_FIELDNAME' && code !== 'ER_DUP_KEYNAME')) return false
+  if (!/^0(?:09|1[0-5]|21|2[78]|29|33)_/.test(file) || (code !== 'ER_DUP_FIELDNAME' && code !== 'ER_DUP_KEYNAME')) return false
   if (statement.startsWith('ALTER TABLE')) return hasExpectedReplayAdditions(connection, statement)
   return false
 }

@@ -88,6 +88,8 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     resolveDnsDifference: (domainId: string, key: string, strategy: 'use_local' | 'use_remote' | 'ignore', note = '') => request<DnsDifferenceSnapshot>(`/api/dns-operations/domains/${encodeURIComponent(domainId)}/differences/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify({ strategy, note }) }),
     operations: () => request<OperationsSnapshot>('/api/operations/jobs'),
     runOperation: (name: string) => request<OperationsSnapshot>(`/api/operations/jobs/${encodeURIComponent(name)}/run`, { method: 'POST' }),
+    updateOperationsAlerts: (input: { enabled: boolean; failureThreshold: number; backlogThreshold: number; cooldownMinutes: number; webhookUrl?: string; clearWebhook?: boolean }) => request<OperationsSnapshot>('/api/operations/alerts', { method: 'PATCH', body: JSON.stringify(input) }),
+    testOperationsAlert: () => request<void>('/api/operations/alerts/test', { method: 'POST' }),
     saveAdminDomainRecord: async (record: DnsRecord) => {
       const creating = record.remoteId.startsWith('mock-')
       const path = creating

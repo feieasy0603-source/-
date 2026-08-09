@@ -1,5 +1,5 @@
 import type { NextFunction, RequestHandler, Response } from 'express'
-import type { Pool } from 'mysql2/promise'
+import type { Pool, ResultSetHeader } from 'mysql2/promise'
 import type { AdminRequest } from './admin-access.js'
 
 const sensitiveKey = /(password|secret|private.?key|public.?key|token|proof|credential|authorization|cookie)/i
@@ -17,14 +17,24 @@ function resource(path: string): { type: string; id: string | null } {
 }
 
 export function adminMutationAudit(db: Pool | null): RequestHandler {
-  return (request: AdminRequest, response: Response, next: NextFunction) => {
+  return async (request: AdminRequest, response: Response, next: NextFunction) => {
     if (!db || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return next()
     const started = Date.now()
-    response.once('finish', () => {
-      const target = resource(request.originalUrl.split('?')[0])
-      const detail = JSON.stringify({ requestId: request.requestId, method: request.method, path: request.originalUrl.split('?')[0], status: response.statusCode, outcome: response.statusCode < 400 ? 'success' : 'failure', durationMs: Date.now() - started, body: sanitize(request.body) })
-      void db.query("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'admin.http.mutation', ?, ?, ?)", [request.adminId ?? null, target.type, target.id, detail]).catch(() => undefined)
-    })
-    next()
+    const path = request.originalUrl.split('?')[0]
+    const target = resource(path)
+    const base = { requestId: request.requestId, method: request.method, path, body: sanitize(request.body) }
+    try {
+      const [result] = await db.query<ResultSetHeader>("INSERT INTO audit_logs (actor_type, actor_id, action, resource_type, resource_id, detail) VALUES ('admin', ?, 'admin.http.mutation', ?, ?, ?)", [request.adminId ?? null, target.type, target.id, JSON.stringify({ ...base, outcome: 'started' })])
+      let finalized = false
+      const finalize = (aborted = false) => {
+        if (finalized) return
+        finalized = true
+        const detail = JSON.stringify({ ...base, status: response.statusCode, outcome: aborted ? 'aborted' : response.statusCode < 400 ? 'success' : 'failure', durationMs: Date.now() - started })
+        void db.query('UPDATE audit_logs SET detail=? WHERE id=?', [detail, result.insertId]).catch(() => undefined)
+      }
+      response.once('finish', () => finalize(false))
+      response.once('close', () => finalize(!response.writableFinished))
+      next()
+    } catch (error) { next(error) }
   }
 }

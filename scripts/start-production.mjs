@@ -12,7 +12,7 @@ const requiredFiles = [
   resolve('dist-server/server/migrate.js'),
   resolve('dist-server/server/seed.js'),
   resolve('dist-server/server/installation.js'),
-  resolve('dist-server/server/migrations/032_admin_operations.sql'),
+  resolve('dist-server/server/migrations/033_operations_hardening.sql'),
 ]
 
 try {

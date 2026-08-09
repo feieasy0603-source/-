@@ -177,3 +177,16 @@ describe('admin operations migration', () => {
     expect(sql).toContain('INSERT IGNORE INTO admin_role_assignments')
   })
 })
+
+describe('operations hardening migration', () => {
+  it('uses an idempotent alert singleton and declares replay-validated search indexes', async () => {
+    const sql = await readFile(new URL('./migrations/033_operations_hardening.sql', import.meta.url), 'utf8')
+    const query = vi.fn().mockResolvedValue([[], []])
+    await expect(runMigrationStatements({ query } as unknown as PoolConnection, '033_operations_hardening.sql', sql)).resolves.toBeUndefined()
+    expect(sql).toContain('CREATE TABLE IF NOT EXISTS operations_alert_settings')
+    expect(sql).toContain('INSERT IGNORE INTO operations_alert_settings')
+    expect(sql).toContain('webhook_ciphertext MEDIUMTEXT')
+    expect(sql).toContain('idx_records_domain_host')
+    expect(query.mock.calls.filter(([statement]) => String(statement).startsWith('ALTER TABLE'))).toHaveLength(4)
+  })
+})

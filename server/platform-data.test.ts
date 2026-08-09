@@ -58,9 +58,10 @@ describe('platform data loading', () => {
     const result = await loadOrdersPage({ query } as unknown as Pool, { page: 2, pageSize: 25, query: 'Acme', status: 'review' })
 
     expect(result).toMatchObject({ page: 2, total: 2 })
-    expect(query.mock.calls[0][1]).toEqual(['%Acme%', 'review', 25, 25])
-    expect(query.mock.calls[1][1]).toEqual(['%Acme%', 'review'])
+    expect(query.mock.calls[0][1]).toEqual(['Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'review', 25, 25])
+    expect(query.mock.calls[1][1]).toEqual(['Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'Acme%', 'review'])
     expect(query.mock.calls.every(([sql]) => String(sql).includes('o.status=?'))).toBe(true)
+    expect(query.mock.calls.every(([sql]) => !String(sql).includes('CONCAT('))).toBe(true)
   })
 
   it('applies domain status filters before pagination and counting', async () => {
@@ -68,8 +69,8 @@ describe('platform data loading', () => {
     const result = await loadDomainsPage({ query } as unknown as Pool, { page: 2, pageSize: 25, query: 'example', status: 'assigned' })
 
     expect(result).toMatchObject({ page: 2, total: 26 })
-    expect(query.mock.calls[0][1]).toEqual(['%example%', 'assigned', 25, 25])
-    expect(query.mock.calls[1][1]).toEqual(['%example%', 'assigned'])
+    expect(query.mock.calls[0][1]).toEqual(['example%', 'assigned', 25, 25])
+    expect(query.mock.calls[1][1]).toEqual(['example%', 'assigned'])
     expect(query.mock.calls.every(([sql]) => String(sql).includes('d.status=?'))).toBe(true)
   })
 

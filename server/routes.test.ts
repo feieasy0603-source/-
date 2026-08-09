@@ -5,6 +5,8 @@ import { createApp } from './app.js'
 import type { DnsProvider } from './provider.js'
 import { parseRecordPayload } from './routes/dns.js'
 
+const isAdminHttpAuditSql = (sql: string) => sql.includes("'admin.http.mutation'") || sql.startsWith('UPDATE audit_logs SET detail=')
+
 describe('API boundary', () => {
   it('requires administrator authentication to remove a domain asset', async () => {
     const response = await request(createApp({ db: null })).delete('/api/domains/domain-1')
@@ -46,7 +48,7 @@ describe('API boundary', () => {
     expect(missing.body).toEqual({ ok: false, reason: 'database_unavailable' })
     expect(outdated.body).toEqual({ ok: false, reason: 'database_migration_required' })
     expect(unavailable.body).toEqual({ ok: false, reason: 'database_unavailable' })
-    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['032_admin_operations.sql'])
+    expect(readyDb.query).toHaveBeenCalledWith(expect.stringContaining('schema_migrations'), ['033_operations_hardening.sql'])
   })
 
   it('serves public site branding without requiring a session', async () => {
@@ -122,6 +124,8 @@ describe('API boundary', () => {
   it('returns a settled DNS operation when manual reconciliation is repeated', async () => {
     const db = { query: vi.fn(async (sql: string) => {
       if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+      if (sql.includes("'admin.http.mutation'")) return [{ insertId: 1 }, []]
+      if (sql.startsWith('UPDATE audit_logs SET detail=')) return [{ affectedRows: 1 }, []]
       if (sql.startsWith('SELECT id FROM dns_operations')) return [[], []]
       if (sql.includes('FROM dns_operations o JOIN domains d')) return [[{ id: 'dns-operation-done', domainId: 'domain-1', domainName: 'example.com', action: 'create', recordId: 'record-1', scope: 'admin', status: 'succeeded', attempts: 1, reconcileAttempts: 1, lastError: null, createdAt: '2026-08-04 10:00:00', updatedAt: '2026-08-04 11:00:00', nextReconcileAt: null }], []]
       throw new Error(`unexpected query: ${sql}`)
@@ -144,7 +148,7 @@ describe('API boundary', () => {
 
     expect(response.status).toBe(200)
     expect(response.body).toEqual({ customers: [expect.objectContaining({ id: 'customer-1' })], domains: [] })
-    expect((db.query as ReturnType<typeof vi.fn>).mock.calls).toContainEqual([expect.stringContaining('LIMIT ?'), ['%Acme%', 50]])
+    expect((db.query as ReturnType<typeof vi.fn>).mock.calls).toContainEqual([expect.stringContaining('LIMIT ?'), ['Acme%', 'Acme%', 'Acme%', 'Acme%', 50]])
   })
 
   it('uses the compact bootstrap mode without preloading paginated collections or DNS records', async () => {
@@ -239,7 +243,7 @@ describe('API boundary', () => {
 
     expect(response.status).toBe(404)
     expect(provider.listZones).not.toHaveBeenCalled()
-    expect(writes.filter(sql => !sql.includes("'admin.http.mutation'"))).toEqual([])
+    expect(writes.filter(sql => !isAdminHttpAuditSql(sql))).toEqual([])
   })
 
   it('derives an administrator subdomain order inside one locked reservation transaction', async () => {
@@ -381,6 +385,8 @@ describe('API boundary', () => {
     const db = {
       query: async (sql: string) => {
         if (sql.includes('FROM sessions')) return [[{ admin_id: 1 }], []]
+        if (sql.includes("'admin.http.mutation'")) return [{ insertId: 1 }, []]
+        if (sql.startsWith('UPDATE audit_logs SET detail=')) return [{ affectedRows: 1 }, []]
         if (sql.includes('FROM domains WHERE public_id')) return [[{ id: 7, public_id: 'domain-1', remote_id: 'zone-1', name: 'example.com' }], []]
         if (sql.includes('WHERE active_domain_id=')) return [[], []]
         if (sql.startsWith('INSERT INTO dns_operations')) return [{ insertId: 92 }, []]
@@ -527,6 +533,6 @@ describe('API boundary', () => {
     const response = await (method === 'patch' ? request(app).patch(path) : request(app).post(path)).set('Cookie', 'chengyu_session=admin-token').send(body)
 
     expect(response.status).toBe(400)
-    expect(writes.filter(sql => !sql.includes("'admin.http.mutation'"))).toEqual([])
+    expect(writes.filter(sql => !isAdminHttpAuditSql(sql))).toEqual([])
   })
 })

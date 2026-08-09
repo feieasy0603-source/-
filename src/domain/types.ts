@@ -160,7 +160,8 @@ export interface DnsDifference { key: string; kind: 'local_only' | 'remote_only'
 export interface DnsDifferenceSnapshot { domain: { id: string; name: string }; checkedAt: string; summary: { localOnly: number; remoteOnly: number; changed: number; ignored: number }; differences: DnsDifference[] }
 
 export interface BackgroundJob { jobName: string; running: boolean; stale: boolean; lastStartedAt?: string; lastFinishedAt?: string; lastSucceededAt?: string; lastError?: string; consecutiveFailures: number; lastProcessedCount: number; lastDurationMs: number; lastDetail?: Record<string, unknown>; updatedAt: string }
-export interface OperationsSnapshot { jobs: BackgroundJob[]; backlog: { pendingNotifications: number; dnsReconciliationBacklog: number; domainRemovalBacklog: number; expiringSubscriptions: number; expiredSubscriptions: number; unpaidRenewals: number } }
+export interface OperationsAlertSettings { enabled: boolean; failureThreshold: number; backlogThreshold: number; cooldownMinutes: number; webhookConfigured: boolean; lastAlertAt?: string; lastAlertKey?: string; lastDeliveryError?: string; updatedAt?: string }
+export interface OperationsSnapshot { jobs: BackgroundJob[]; backlog: { pendingNotifications: number; dnsReconciliationBacklog: number; domainRemovalBacklog: number; expiringSubscriptions: number; expiredSubscriptions: number; unpaidRenewals: number }; alertSettings: OperationsAlertSettings }
 
 export interface Subscription {
   id: string

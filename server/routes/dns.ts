@@ -79,10 +79,12 @@ export function dnsRoutes(db: Pool | null, providers: DnsProviderResolver) {
 
   router.get('/:domainId/records', async (request, response, next) => {
     try {
-      const database = requireDb(); const paging = requestedPage(request.query); const query = String(request.query.query ?? '').trim().slice(0, 100); const like = `%${query}%`
+      const database = requireDb(); const paging = requestedPage(request.query); const query = String(request.query.query ?? '').trim().slice(0, 100); const like = `${query}%`
+      const filter = query ? ' AND (r.host LIKE ? OR r.type LIKE ? OR r.value LIKE ?)' : ''
+      const values = query ? [like, like, like] : []
       const [[rows], [counts]] = await Promise.all([
-        database.query<PresentedRecordRow[]>("SELECT r.public_id AS id, d.public_id AS domainId, r.remote_id AS remoteId, r.type, r.host, r.value, r.ttl, r.priority, r.enabled, DATE_FORMAT(r.updated_at, '%Y-%m-%d %H:%i') AS updatedAt, r.source FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id=? AND d.removed_at IS NULL AND (?='' OR r.host LIKE ? OR r.type LIKE ? OR r.value LIKE ?) ORDER BY r.updated_at DESC LIMIT ? OFFSET ?", [request.params.domainId, query, like, like, like, paging.pageSize, paging.offset]),
-        database.query<(RowDataPacket & { total: number })[]>("SELECT COUNT(*) AS total FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id=? AND d.removed_at IS NULL AND (?='' OR r.host LIKE ? OR r.type LIKE ? OR r.value LIKE ?)", [request.params.domainId, query, like, like, like]),
+        database.query<PresentedRecordRow[]>("SELECT r.public_id AS id, d.public_id AS domainId, r.remote_id AS remoteId, r.type, r.host, r.value, r.ttl, r.priority, r.enabled, DATE_FORMAT(r.updated_at, '%Y-%m-%d %H:%i') AS updatedAt, r.source FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id=? AND d.removed_at IS NULL" + filter + ' ORDER BY r.updated_at DESC LIMIT ? OFFSET ?', [request.params.domainId, ...values, paging.pageSize, paging.offset]),
+        database.query<(RowDataPacket & { total: number })[]>("SELECT COUNT(*) AS total FROM dns_records r JOIN domains d ON d.id=r.domain_id WHERE d.public_id=? AND d.removed_at IS NULL" + filter, [request.params.domainId, ...values]),
       ])
       response.json(routePageResult(rows.map(serializeRecord), paging, Number(counts[0]?.total ?? 0)))
     } catch (error) { next(error) }

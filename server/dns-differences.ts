@@ -12,9 +12,18 @@ function localPayload(row: LocalRow): RecordPayload & { id: string; remoteId: st
   return { id: row.public_id, remoteId: row.remote_id, type: row.type, host: row.host, value: row.value, ttl: Number(row.ttl), ...(row.priority === null ? {} : { priority: Number(row.priority) }), enabled: Boolean(row.enabled) }
 }
 
-function differenceKey(kind: DnsDifferenceKind, local?: ReturnType<typeof localPayload>, remote?: RemoteRecord): string {
+export function dnsDifferenceKey(kind: DnsDifferenceKind, local?: ReturnType<typeof localPayload>, remote?: RemoteRecord): string {
   const identity = local?.remoteId || remote?.remoteId || `${local?.type ?? remote?.type}:${local?.host ?? remote?.host}`
-  return createHash('sha256').update(`${kind}:${identity}`).digest('hex')
+  const normalize = (record: (RecordPayload & { remoteId?: string; enabled?: boolean }) | undefined) => record ? {
+    remoteId: record.remoteId ?? '',
+    type: String(record.type).trim().toUpperCase(),
+    host: String(record.host).trim().replace(/\.$/, '').toLowerCase(),
+    value: String(record.value).trim(),
+    ttl: Number(record.ttl),
+    priority: record.priority === undefined ? null : Number(record.priority),
+    enabled: record.enabled === undefined ? null : Boolean(record.enabled),
+  } : null
+  return createHash('sha256').update(JSON.stringify({ kind, identity, local: normalize(local), remote: normalize(remote) })).digest('hex')
 }
 
 function changedFields(local: ReturnType<typeof localPayload>, remote: RemoteRecord): string[] {
@@ -39,13 +48,13 @@ async function currentDifferences(db: Pool, providers: DnsProviderResolver, targ
   const differences: DnsDifference[] = []
   for (const row of locals) {
     const local = localPayload(row); const remoteRecord = remoteById.get(row.remote_id)
-    if (!remoteRecord) differences.push({ key: differenceKey('local_only', local), kind: 'local_only', ignored: false, local, changedFields: [] })
+    if (!remoteRecord) differences.push({ key: dnsDifferenceKey('local_only', local), kind: 'local_only', ignored: false, local, changedFields: [] })
     else {
       const fields = changedFields(local, remoteRecord)
-      if (fields.length) differences.push({ key: differenceKey('changed', local, remoteRecord), kind: 'changed', ignored: false, local, remote: remoteRecord, changedFields: fields })
+      if (fields.length) differences.push({ key: dnsDifferenceKey('changed', local, remoteRecord), kind: 'changed', ignored: false, local, remote: remoteRecord, changedFields: fields })
     }
   }
-  for (const record of remote) if (!localByRemote.has(record.remoteId)) differences.push({ key: differenceKey('remote_only', undefined, record), kind: 'remote_only', ignored: false, remote: record, changedFields: [] })
+  for (const record of remote) if (!localByRemote.has(record.remoteId)) differences.push({ key: dnsDifferenceKey('remote_only', undefined, record), kind: 'remote_only', ignored: false, remote: record, changedFields: [] })
   if (!differences.length) return differences
   const [ignored] = await db.query<(RowDataPacket & { difference_key: string; note: string })[]>(`SELECT difference_key, note FROM dns_difference_ignores WHERE domain_id=? AND difference_key IN (${differences.map(() => '?').join(',')})`, [target.id, ...differences.map(item => item.key)])
   const notes = new Map(ignored.map(item => [item.difference_key, item.note]))

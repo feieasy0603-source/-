@@ -6,6 +6,7 @@ import { markDnsOperationsForReconciliation } from './dns-idempotency.js'
 import { runDnsReconciliationBatch, type DnsReconciliationResult } from './dns-reconciliation.js'
 import type { DnsProviderResolver } from './provider.js'
 import { runDomainRemovalOutboxBatch, type DomainRemovalBatchResult } from './routes/domain-assets.js'
+import type { JobAlertReporter } from './operations-alerts.js'
 
 async function jobStarted(db: Pool, name: string): Promise<number> {
   const started = Date.now()
@@ -17,12 +18,13 @@ async function jobSucceeded(db: Pool, name: string, started: number, processed: 
   await db.query('UPDATE background_job_status SET running=FALSE, last_finished_at=UTC_TIMESTAMP(6), last_succeeded_at=UTC_TIMESTAMP(6), last_error=NULL, consecutive_failures=0, last_processed_count=?, last_duration_ms=?, last_detail=? WHERE job_name=?', [Math.max(0, processed), Math.max(0, Date.now() - started), JSON.stringify(detail), name])
 }
 
-async function jobFailed(db: Pool, name: string, started: number, error: unknown): Promise<void> {
+async function jobFailed(db: Pool, name: string, started: number, error: unknown, alerts?: JobAlertReporter): Promise<void> {
   const message = error instanceof Error ? error.message : String(error)
   await db.query('INSERT INTO background_job_status (job_name, running, last_started_at, last_finished_at, last_error, consecutive_failures, last_duration_ms) VALUES (?, FALSE, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), ?, 1, ?) ON DUPLICATE KEY UPDATE running=FALSE, last_finished_at=UTC_TIMESTAMP(6), last_error=VALUES(last_error), consecutive_failures=consecutive_failures+1, last_duration_ms=VALUES(last_duration_ms)', [name, message.slice(0, 1000), Math.max(0, Date.now() - started)]).catch(() => undefined)
+  await alerts?.reportJobFailure(name, error).catch(() => undefined)
 }
 
-export async function runDomainRemovalJobs(db: Pool, providers: DnsProviderResolver, limit = 5): Promise<DomainRemovalBatchResult & { skipped?: boolean }> {
+export async function runDomainRemovalJobs(db: Pool, providers: DnsProviderResolver, limit = 5, alerts?: JobAlertReporter): Promise<DomainRemovalBatchResult & { skipped?: boolean }> {
   const lock = await db.getConnection()
   let acquired = false
   try {
@@ -31,13 +33,13 @@ export async function runDomainRemovalJobs(db: Pool, providers: DnsProviderResol
     acquired = true
     const started = await jobStarted(db, 'domain_removal')
     try { const result = await runDomainRemovalOutboxBatch(db, providers, limit); await jobSucceeded(db, 'domain_removal', started, result.processed, result); return result }
-    catch (error) { await jobFailed(db, 'domain_removal', started, error); throw error }
+    catch (error) { await jobFailed(db, 'domain_removal', started, error, alerts); throw error }
   } finally {
     try { if (acquired) await lock.query("SELECT RELEASE_LOCK('chengyu_domain_removal_outbox')") } finally { lock.release() }
   }
 }
 
-export async function runDnsReconciliationJobs(db: Pool, providers: DnsProviderResolver, limit = 10): Promise<DnsReconciliationResult & { skipped?: boolean }> {
+export async function runDnsReconciliationJobs(db: Pool, providers: DnsProviderResolver, limit = 10, alerts?: JobAlertReporter): Promise<DnsReconciliationResult & { skipped?: boolean }> {
   const lock = await db.getConnection()
   let acquired = false
   try {
@@ -46,13 +48,13 @@ export async function runDnsReconciliationJobs(db: Pool, providers: DnsProviderR
     acquired = true
     const started = await jobStarted(db, 'dns_reconciliation')
     try { const result = await runDnsReconciliationBatch(db, providers, limit); await jobSucceeded(db, 'dns_reconciliation', started, result.processed, result); return result }
-    catch (error) { await jobFailed(db, 'dns_reconciliation', started, error); throw error }
+    catch (error) { await jobFailed(db, 'dns_reconciliation', started, error, alerts); throw error }
   } finally {
     try { if (acquired) await lock.query("SELECT RELEASE_LOCK('chengyu_dns_reconciliation')") } finally { lock.release() }
   }
 }
 
-export async function runNotificationJobs(db: Pool, sender: NotificationSender): Promise<{ skipped?: boolean }> {
+export async function runNotificationJobs(db: Pool, sender: NotificationSender, alerts?: JobAlertReporter): Promise<{ claimed?: number; sent?: number; retried?: number; failed?: number; skipped?: boolean }> {
   const lock = await db.getConnection()
   let acquired = false
   try {
@@ -60,14 +62,14 @@ export async function runNotificationJobs(db: Pool, sender: NotificationSender):
     if (Number(rows[0]?.acquired) !== 1) return { skipped: true }
     acquired = true
     const started = await jobStarted(db, 'notifications')
-    try { await processNotificationBatch(new MySqlNotificationRepository(db), sender); await jobSucceeded(db, 'notifications', started, 0, {}); return {} }
-    catch (error) { await jobFailed(db, 'notifications', started, error); throw error }
+    try { const result = await processNotificationBatch(new MySqlNotificationRepository(db), sender); await jobSucceeded(db, 'notifications', started, result.claimed, result); return result }
+    catch (error) { await jobFailed(db, 'notifications', started, error, alerts); throw error }
   } finally {
     try { if (acquired) await lock.query("SELECT RELEASE_LOCK('chengyu_notifications')") } finally { lock.release() }
   }
 }
 
-export async function runMaintenanceJobs(db: Pool, sender?: NotificationSender | null): Promise<{ released: number; skipped?: boolean }> {
+export async function runMaintenanceJobs(db: Pool, sender?: NotificationSender | null, alerts?: JobAlertReporter): Promise<{ released: number; skipped?: boolean }> {
   const lock = await db.getConnection()
   let acquired = false
   let jobStart = Date.now()
@@ -90,13 +92,14 @@ export async function runMaintenanceJobs(db: Pool, sender?: NotificationSender |
     if (cleanup.incomplete) await db.query("UPDATE maintenance_job_state SET last_cleanup_at=NULL WHERE job_name='maintenance'")
     await db.query("UPDATE maintenance_job_state SET last_finished_at=UTC_TIMESTAMP(6), last_succeeded_at=UTC_TIMESTAMP(6), last_error=NULL, last_released_orders=? WHERE job_name='maintenance'", [released])
     await jobSucceeded(db, 'maintenance', started, released + cleaned, { releasedOrders: released, cleanedRows: cleaned })
+    await alerts?.evaluateOperationalHealth().catch(() => undefined)
     if (released > 0) await db.query("INSERT INTO activities (type, title, detail) VALUES ('order', '维护任务释放过期订单', ?)", [`释放订单 ${released} 个`])
     return { released }
   } catch (error) {
     const message = error instanceof Error ? error.message : '维护任务失败'
     await db.query("UPDATE maintenance_job_state SET last_finished_at=UTC_TIMESTAMP(6), last_error=? WHERE job_name='maintenance'", [message.slice(0, 1000)]).catch(() => undefined)
     await db.query("INSERT INTO activities (type, title, detail) VALUES ('sync', '维护任务执行失败', ?)", [message.slice(0, 1000)]).catch(() => undefined)
-    await jobFailed(db, 'maintenance', jobStart, error)
+    await jobFailed(db, 'maintenance', jobStart, error, alerts)
     throw error
   } finally {
     try { if (acquired) await lock.query("SELECT RELEASE_LOCK('chengyu_dns_maintenance')") } finally { lock.release() }

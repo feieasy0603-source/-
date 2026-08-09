@@ -28,10 +28,11 @@ import { adminMutationAudit } from './admin-audit.js'
 import { operationsRoutes } from './routes/operations.js'
 import { requestContext, type RequestWithContext } from './request-context.js'
 import { adminManagementRoutes } from './routes/admin-management.js'
+import { OperationsAlertService } from './operations-alerts.js'
 
 import type { AliyunProviderFactory, DnsProvider, DnsProviderResolver } from './provider.js'
 
-const requiredSchemaMigration = '032_admin_operations.sql'
+const requiredSchemaMigration = '033_operations_hardening.sql'
 
 export interface AppOptions {
   db: Pool | null
@@ -92,7 +93,9 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/portal/root-grants', requireUser(options.db, config.sessionSecret), portalGrantRoutes(options.db, providerResolver, { alipayAvailable: async () => Boolean(await alipay.provider()) }))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminMutationAudit(options.db), authorizeAdminMutation())
   const managedSender = options.db ? new ManagedSmtpNotificationSender(options.db, vault, config) : null
-  if (managedSender) app.use('/api', operationsRoutes(options.db, providerResolver, managedSender))
+  const operationsAlerts = options.db ? new OperationsAlertService(options.db, vault) : null
+  app.locals.operationsAlerts = operationsAlerts
+  if (managedSender && operationsAlerts) app.use('/api', operationsRoutes(options.db, providerResolver, managedSender, operationsAlerts))
   app.use('/api', adminManagementRoutes(options.db))
   app.use('/api/domain-sources/aliyun', requireAdmin(options.db, config.sessionSecret), domainSourceRoutes({ db: options.db, repository: aliyunAccounts, vault, providerFactory: aliyunProviderFactory, providers: providerResolver }))
   app.use('/api', requireAdmin(options.db, config.sessionSecret), adminSettingsRoutes(options.db, vault, config))
