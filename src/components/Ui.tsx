@@ -77,3 +77,7 @@ export function Pagination({ page, totalPages, total, onPageChange }: { page: nu
   if (totalPages <= 1) return total ? <div className="pagination pagination--single"><span>共 {total} 条</span></div> : null
   return <nav className="pagination" aria-label="分页"><span>共 {total} 条 · 第 {page} / {totalPages} 页</span><div><Button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>上一页</Button><Button type="button" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>下一页</Button></div></nav>
 }
+
+export function ResultCount({ total, label = '条结果' }: { total: number; label?: string }) {
+  return <span className="result-count" role="status" aria-live="polite">共 <strong>{total}</strong> {label}</span>
+}
