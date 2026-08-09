@@ -18,7 +18,7 @@ export function adminManagementRoutes(db: Pool | null) {
   router.post('/admins', async (request: AdminRequest, response, next) => {
     try {
       const database = requireDb(); const email = String(request.body?.email ?? '').trim().toLowerCase(); const password = String(request.body?.password ?? ''); const role = String(request.body?.role ?? 'readonly') as AdminRole
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 1024 || !roles.includes(role)) throw new ApiError(400, 'INVALID_ADMIN', '请填写有效邮箱、至少 12 位密码和管理员角色')
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || password.length > 1024 || !roles.includes(role)) throw new ApiError(400, 'INVALID_ADMIN', '请填写有效邮箱、至少 8 位密码和管理员角色')
       const passwordHash = await hashPassword(password); const connection = await database.getConnection()
       try {
         await connection.beginTransaction()

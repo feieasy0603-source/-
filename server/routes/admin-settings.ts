@@ -113,7 +113,7 @@ export function adminSettingsRoutes(db: Pool | null, vault: CredentialVault, con
 
   router.post('/admin/password', async (request: AdminRequest, response, next) => {
     const database = requireDb(); const currentPassword = String(request.body?.currentPassword ?? ''); const newPassword = String(request.body?.newPassword ?? '')
-    if (!currentPassword || newPassword.length < 12 || newPassword.length > 1024 || currentPassword === newPassword) return next(new ApiError(400, 'INVALID_PASSWORD', '新密码至少 12 个字符，且不能与当前密码相同'))
+    if (!currentPassword || newPassword.length < 8 || newPassword.length > 1024 || currentPassword === newPassword) return next(new ApiError(400, 'INVALID_PASSWORD', '新密码至少 8 个字符，且不能与当前密码相同'))
     const connection = await database.getConnection()
     try {
       await connection.beginTransaction(); const [rows] = await connection.query<(RowDataPacket & { id: number; password_hash: string })[]>('SELECT id, password_hash FROM admins WHERE id=? AND status=\'active\' LIMIT 1 FOR UPDATE', [request.adminId]); const admin = rows[0]

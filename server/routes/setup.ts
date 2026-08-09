@@ -50,7 +50,7 @@ export function setupRoutes(options: SetupOptions): Router {
     const email = String(request.body?.email ?? '').trim().toLowerCase()
     const password = String(request.body?.password ?? '')
     if (!emailPattern.test(email) || email.length > 254) return response.status(400).json({ error: { code: 'INVALID_INPUT', message: '请输入有效的管理员邮箱', fields: { email: '邮箱格式无效' } } })
-    if (password.length < 12 || password.length > 1024) return response.status(400).json({ error: { code: 'INVALID_INPUT', message: '管理员密码需要 12 至 1024 个字符', fields: { password: '管理员密码需要 12 至 1024 个字符' } } })
+    if (password.length < 8 || password.length > 1024) return response.status(400).json({ error: { code: 'INVALID_INPUT', message: '管理员密码需要 8 至 1024 个字符', fields: { password: '管理员密码需要 8 至 1024 个字符' } } })
 
     const passwordHash = await hashPassword(password)
     const connection = await options.db.getConnection()

@@ -30,8 +30,8 @@ export function AdminSetupScreen({ onSetup }: { onSetup: (setupToken: string, em
       <form onSubmit={submit} className="login-form">
         <Field label="安装码" hint="安装码不会通过网页接口返回"><input type="password" autoComplete="one-time-code" required value={setupToken} onChange={event => setSetupToken(event.target.value)} placeholder="粘贴服务启动日志中的安装码" /></Field>
         <Field label="管理员邮箱"><input type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="admin@example.com" /></Field>
-        <Field label="管理员密码" hint="至少 12 个字符"><input type="password" minLength={12} maxLength={1024} autoComplete="new-password" required value={password} onChange={event => setPassword(event.target.value)} placeholder="设置管理员密码" /></Field>
-        <Field label="确认密码"><input type="password" minLength={12} maxLength={1024} autoComplete="new-password" required value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="再次输入密码" /></Field>
+        <Field label="管理员密码" hint="至少 8 个字符"><input type="password" minLength={8} maxLength={1024} autoComplete="new-password" required value={password} onChange={event => setPassword(event.target.value)} placeholder="设置管理员密码" /></Field>
+        <Field label="确认密码"><input type="password" minLength={8} maxLength={1024} autoComplete="new-password" required value={confirmation} onChange={event => setConfirmation(event.target.value)} placeholder="再次输入密码" /></Field>
         {error && <div className="login-error" role="alert">{error}</div>}
         <Button type="submit" variant="primary" loading={loading} icon={<KeyRound size={16} />}>创建管理员并完成安装</Button>
       </form>
